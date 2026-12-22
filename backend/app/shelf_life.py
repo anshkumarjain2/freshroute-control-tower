@@ -177,6 +177,19 @@ def ambient_temp_c(sim_time_min: float, weather_mode: str) -> float:
     return 38.0 + 6.0 * phase
 
 
+def weather_profile_band(
+    sim_time_min: float, weather_mode: str, uncertainty_c: float = 4.0
+) -> tuple[float, float, float]:
+    """Bundled weather-profile temperature band for No-Sensor Mode.
+
+    Returns (best_temp_c, expected_temp_c, worst_temp_c).
+    Without live crate/truck sensors, real produce temperatures can sit anywhere
+    in this ±4°C band (shaded cool vs solar heat gain).
+    """
+    expected = ambient_temp_c(sim_time_min, weather_mode)
+    return (expected - uncertainty_c, expected, expected + uncertainty_c)
+
+
 def vehicle_temp_c(
     vehicle_type: str,
     target_temp_c: float | None,

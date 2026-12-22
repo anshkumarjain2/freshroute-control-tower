@@ -461,6 +461,9 @@ export default function App() {
             onJudgeRun={(veh, delay, temp) =>
               void handleAction(() => api.runJudgeMode(veh, delay, temp))
             }
+            onToggleNoSensor={(enabled) =>
+              void handleAction(() => api.setNoSensorMode(enabled))
+            }
           />
         ) : tab === 'plan' ? (
           <PlanView

@@ -43,6 +43,7 @@ interface ControlTowerProps {
   onTempSpike: () => void;
   onColdRoomFail: () => void;
   onJudgeRun: (vehicle_code: string, delay_min: number, ambient_temp_c: number) => void;
+  onToggleNoSensor: (enabled: boolean) => void;
 }
 
 const RISK_STYLES: Record<string, string> = {
@@ -72,6 +73,7 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
   onTempSpike,
   onColdRoomFail,
   onJudgeRun,
+  onToggleNoSensor,
 }) => {
   const [smsModal, setSmsModal] = useState<SmsPreview | null>(null);
   const [smsLoading, setSmsLoading] = useState(false);
@@ -241,10 +243,30 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
         <button
           disabled={busy}
           onClick={() => onJudgeRun(judgeTruck, judgeDelay, judgeTemp)}
-          className="ml-auto rounded-lg bg-cyan-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-cyan-500 disabled:opacity-50"
+          className="rounded-lg bg-cyan-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-cyan-500 disabled:opacity-50"
         >
           Re-plan Live
         </button>
+
+        {/* No-Sensor Mode Toggle */}
+        <div className="ml-auto flex items-center gap-2 border-l border-slate-700 pl-3">
+          <button
+            disabled={busy}
+            onClick={() => onToggleNoSensor(!state.no_sensor_mode)}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition disabled:opacity-50 ${
+              state.no_sensor_mode
+                ? 'border-amber-500/70 bg-amber-600/30 text-amber-200'
+                : 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700'
+            }`}
+          >
+            No-Sensor Mode: {state.no_sensor_mode ? 'ON' : 'OFF'}
+          </button>
+          {state.weather_band && (
+            <span className="tabular-nums text-[11px] font-semibold text-slate-400">
+              Band {state.weather_band.best_c.toFixed(0)}–{state.weather_band.worst_c.toFixed(0)}°C
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Live CrewAI Agent Room + Voice Push-to-Talk + Approval Gate */}
@@ -378,6 +400,11 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
                     <div className="tabular-nums text-[11px] text-slate-400">
                       {b.remaining_pct.toFixed(0)}% · {b.status}
                     </div>
+                    {state.no_sensor_mode && b.remaining_hours_best != null && b.remaining_hours_worst != null && (
+                      <div className="tabular-nums text-[10px] font-bold text-amber-300">
+                        Best {b.remaining_hours_best.toFixed(1)}h / Worst {b.remaining_hours_worst.toFixed(1)}h
+                      </div>
+                    )}
                   </div>
                   <button
                     onClick={() => openSms(b.code)}

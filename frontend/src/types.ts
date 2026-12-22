@@ -41,6 +41,8 @@ export interface BatchItem {
   life_used: number;
   remaining_pct: number;
   remaining_hours: number;
+  remaining_hours_best?: number;
+  remaining_hours_worst?: number;
   urgency_score: number;
   risk_color: 'green' | 'amber' | 'red';
   risk_label: string;
@@ -195,6 +197,12 @@ export interface AppState {
   plan_version: number;
   ambient_temp_c: number;
   ambient_spike_delta_c: number;
+  no_sensor_mode?: boolean;
+  weather_band?: {
+    best_c: number;
+    expected_c: number;
+    worst_c: number;
+  };
   cold_room_failed: boolean;
   cold_room_temp_c: number;
   truck2_delay_min: number;

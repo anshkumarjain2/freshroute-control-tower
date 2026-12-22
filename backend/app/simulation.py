@@ -36,6 +36,7 @@ from app.shelf_life import (
     risk_tier,
     urgency_score,
     vehicle_temp_c,
+    weather_profile_band,
 )
 
 logger = logging.getLogger(__name__)
@@ -200,6 +201,7 @@ class SimulationManager:
         self.cold_room_failed: bool = False
         self.ambient_spike_delta_c: float = 0.0
         self.truck2_delay_min: float = 0.0
+        self.no_sensor_mode: bool = False
         self.last_temp_log_min: float = -10.0
 
     def ensure_initialized(self, db: Session) -> None:
@@ -214,6 +216,7 @@ class SimulationManager:
         self.cold_room_failed = False
         self.ambient_spike_delta_c = 0.0
         self.truck2_delay_min = 0.0
+        self.no_sensor_mode = False
         self.last_temp_log_min = 0.0
 
         info = reset_and_seed_db(db, seed=self.seed, weather_mode=self.weather_mode, clear_benchmarks=False)
@@ -515,6 +518,7 @@ class SimulationManager:
             fixed_completed_stops=fixed_stops,
             fixed_completed_outcomes=fixed_outcomes,
             safe_remaining_life_pct=settings.safe_remaining_life_pct,
+            no_sensor_mode=self.no_sensor_mode,
         )
 
         # Temporarily tighten OR-Tools cap when invoked by CrewAI agents (2 s limit)
@@ -767,8 +771,35 @@ class SimulationManager:
             auto_apply=False,
         )
 
+    def set_no_sensor_mode(self, db: Session, enabled: bool) -> dict:
+        """Toggle No-Sensor Mode (estimates temperature from bundled weather profile & plans for worst case)."""
+        self.ensure_initialized(db)
+        self.no_sensor_mode = bool(enabled)
+        best_t, exp_t, worst_t = weather_profile_band(self.sim_time_min, self.weather_mode)
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="no_sensor_mode",
+                title=f"No-Sensor Mode {'ENABLED' if enabled else 'DISABLED'}",
+                description=(
+                    f"Using bundled {self.weather_mode} weather profile ({best_t:.0f}–{worst_t:.0f}°C, nominal {exp_t:.0f}°C). "
+                    f"Planner plans conservatively on worst case ({worst_t:.0f}°C)."
+                    if enabled
+                    else "Switched back to live sensor temperature estimates."
+                ),
+                severity="warning" if enabled else "info",
+            )
+        )
+        db.commit()
+        return self.replan_fair(
+            db,
+            f"No-Sensor Mode {'ON (worst-case weather)' if enabled else 'OFF'}",
+            auto_apply=False,
+        )
+
     def get_state(self, db: Session) -> dict:
         self.ensure_initialized(db)
+        best_amb, _exp_amb, worst_amb = weather_profile_band(self.sim_time_min, self.weather_mode)
         amb_now = ambient_temp_c(self.sim_time_min, self.weather_mode) + self.ambient_spike_delta_c
         locs = db.query(Location).all()
         locs_by_id = {l.id: l for l in locs}
@@ -793,8 +824,10 @@ class SimulationManager:
         for b in batches:
             cparams = _crop_to_params(b.crop)
             rem_h = remaining_hours(cparams, b.current_life_used, b.current_temp_c)
+            rem_h_best = remaining_hours(cparams, b.current_life_used, max(0.0, best_amb + self.ambient_spike_delta_c))
+            rem_h_worst = remaining_hours(cparams, b.current_life_used, worst_amb + self.ambient_spike_delta_c)
             rem_p = remaining_pct(b.current_life_used)
-            tier_col, tier_lbl = risk_tier(b.current_life_used, rem_h)
+            tier_col, tier_lbl = risk_tier(b.current_life_used, rem_h_worst if self.no_sensor_mode else rem_h)
             urg = urgency_score(cparams, b.weight_kg, b.current_life_used, amb_now)
             dest = locs_by_id.get(b.assigned_destination_id) if b.assigned_destination_id else None
             veh = vehs_by_id.get(b.assigned_vehicle_id) if b.assigned_vehicle_id else None
@@ -819,6 +852,8 @@ class SimulationManager:
                     "life_used": round(b.current_life_used, 4),
                     "remaining_pct": rem_p,
                     "remaining_hours": round(rem_h, 2),
+                    "remaining_hours_best": round(rem_h_best, 2),
+                    "remaining_hours_worst": round(rem_h_worst, 2),
                     "urgency_score": round(urg, 1),
                     "risk_color": tier_col,
                     "risk_label": tier_lbl,
@@ -881,6 +916,12 @@ class SimulationManager:
             "plan_version": self.plan_version,
             "ambient_temp_c": round(amb_now, 1),
             "ambient_spike_delta_c": self.ambient_spike_delta_c,
+            "no_sensor_mode": self.no_sensor_mode,
+            "weather_band": {
+                "best_c": round(best_amb + self.ambient_spike_delta_c, 1),
+                "expected_c": round(amb_now, 1),
+                "worst_c": round(worst_amb + self.ambient_spike_delta_c, 1),
+            },
             "cold_room_failed": self.cold_room_failed,
             "cold_room_temp_c": round(cold_temp_now, 1),
             "truck2_delay_min": self.truck2_delay_min,

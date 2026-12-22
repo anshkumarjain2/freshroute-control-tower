@@ -33,6 +33,7 @@ from app.schemas import (
     DelayTruck2Request,
     DelayVehicleRequest,
     JudgeModeRequest,
+    NoSensorRequest,
     PlanApprovalRequest,
     ResetRequest,
     TempSpikeRequest,
@@ -200,6 +201,11 @@ def judge_mode(req: JudgeModeRequest, db: Session = Depends(get_db)):
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/settings/no-sensor")
+def toggle_no_sensor(req: NoSensorRequest, db: Session = Depends(get_db)):
+    return sim_manager.set_no_sensor_mode(db, enabled=req.enabled)
 
 
 @app.post("/api/events/replan")

@@ -64,6 +64,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ vehicle_code, delay_min, ambient_temp_c }),
     }),
+  setNoSensorMode: (enabled: boolean) =>
+    apiFetch<AppState>('/api/settings/no-sensor', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
   approvePlan: (plan_id?: number) =>
     apiFetch<AppState>('/api/plan/approve', {
       method: 'POST',

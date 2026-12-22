@@ -202,10 +202,16 @@ class ScenarioContext:
     fixed_completed_stops: list[PlannedStop] = field(default_factory=list)
     fixed_completed_outcomes: list[BatchOutcome] = field(default_factory=list)
     safe_remaining_life_pct: float = field(default_factory=lambda: settings.safe_remaining_life_pct)
+    no_sensor_mode: bool = False
+    no_sensor_uncertainty_c: float = 4.0
 
 
 def _forecast_ambient(t_min: float, ctx: ScenarioContext) -> float:
-    return ambient_temp_c(t_min, ctx.weather_mode) + ctx.ambient_spike_delta_c
+    base = ambient_temp_c(t_min, ctx.weather_mode) + ctx.ambient_spike_delta_c
+    # In No-Sensor Mode, planner conservatively assumes worst-case (+4°C) weather band
+    if ctx.no_sensor_mode:
+        return base + ctx.no_sensor_uncertainty_c
+    return base
 
 
 def _actual_ambient(t_min: float, ctx: ScenarioContext, key: str) -> float:
