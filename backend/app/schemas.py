@@ -76,3 +76,9 @@ class WarehouseUpdateRequest(BaseModel):
     cold_temp_c: float | None = Field(default=None, ge=-2.0, le=25.0)
     cold_capacity_kg: float | None = Field(default=None, ge=100.0, le=20000.0)
     restore: bool = False
+
+
+class JudgeModeRequest(BaseModel):
+    vehicle_code: str = Field(default="TRK-2")
+    delay_min: float = Field(default=90.0, ge=0.0, le=360.0)
+    ambient_temp_c: float = Field(default=42.0, ge=5.0, le=55.0)

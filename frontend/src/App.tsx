@@ -458,6 +458,9 @@ export default function App() {
             onDelayTruck2={() => void handleAgentCommand('Truck 2 delayed 65 minutes', 'command')}
             onTempSpike={() => void handleAgentCommand('Temperature spike 7 degrees', 'command')}
             onColdRoomFail={() => void handleAgentCommand('Cold room failure', 'command')}
+            onJudgeRun={(veh, delay, temp) =>
+              void handleAction(() => api.runJudgeMode(veh, delay, temp))
+            }
           />
         ) : tab === 'plan' ? (
           <PlanView

@@ -42,6 +42,7 @@ interface ControlTowerProps {
   onDelayTruck2: () => void;
   onTempSpike: () => void;
   onColdRoomFail: () => void;
+  onJudgeRun: (vehicle_code: string, delay_min: number, ambient_temp_c: number) => void;
 }
 
 const RISK_STYLES: Record<string, string> = {
@@ -70,9 +71,13 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
   onDelayTruck2,
   onTempSpike,
   onColdRoomFail,
+  onJudgeRun,
 }) => {
   const [smsModal, setSmsModal] = useState<SmsPreview | null>(null);
   const [smsLoading, setSmsLoading] = useState(false);
+  const [judgeTruck, setJudgeTruck] = useState('TRK-2');
+  const [judgeDelay, setJudgeDelay] = useState(90);
+  const [judgeTemp, setJudgeTemp] = useState(42);
 
   const openSms = async (batchCode: string) => {
     setSmsLoading(true);
@@ -188,6 +193,58 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
             TRK-2 DELAYED +{state.truck2_delay_min.toFixed(0)}m
           </span>
         )}
+      </div>
+
+      {/* Judge Mode Panel — Choose Truck, Delay & Temperature, Re-plan Live */}
+      <div className="flex flex-wrap items-center gap-4 rounded-xl border border-cyan-500/40 bg-slate-900/95 px-4 py-3">
+        <span className="text-xs font-extrabold uppercase tracking-wider text-cyan-300">
+          Judge Mode:
+        </span>
+        <label className="flex items-center gap-2 text-xs font-bold text-slate-300">
+          Truck
+          <select
+            value={judgeTruck}
+            onChange={(e) => setJudgeTruck(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-bold text-white"
+          >
+            {state.vehicles.map((v) => (
+              <option key={v.code} value={v.code}>
+                {v.code} ({v.vehicle_type === 'refrigerated' ? 'Reefer' : 'Open'})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-2 text-xs font-bold text-slate-300">
+          Delay: <span className="tabular-nums text-amber-300">{judgeDelay}m</span>
+          <input
+            type="range"
+            min={0}
+            max={240}
+            step={15}
+            value={judgeDelay}
+            onChange={(e) => setJudgeDelay(Number(e.target.value))}
+            className="w-28 accent-amber-500"
+          />
+        </label>
+        <label className="flex items-center gap-2 text-xs font-bold text-slate-300">
+          Temp: <span className="tabular-nums text-red-300">{judgeTemp}°C</span>
+          <input
+            type="range"
+            min={10}
+            max={50}
+            step={1}
+            value={judgeTemp}
+            onChange={(e) => setJudgeTemp(Number(e.target.value))}
+            className="w-28 accent-red-500"
+          />
+        </label>
+        <button
+          disabled={busy}
+          onClick={() => onJudgeRun(judgeTruck, judgeDelay, judgeTemp)}
+          className="ml-auto rounded-lg bg-cyan-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-cyan-500 disabled:opacity-50"
+        >
+          Re-plan Live
+        </button>
       </div>
 
       {/* Live CrewAI Agent Room + Voice Push-to-Talk + Approval Gate */}

@@ -59,6 +59,11 @@ export const api = {
     apiFetch<AppState>('/api/events/cold-room-failure', {
       method: 'POST',
     }),
+  runJudgeMode: (vehicle_code: string, delay_min: number, ambient_temp_c: number) =>
+    apiFetch<AppState>('/api/events/judge-mode', {
+      method: 'POST',
+      body: JSON.stringify({ vehicle_code, delay_min, ambient_temp_c }),
+    }),
   approvePlan: (plan_id?: number) =>
     apiFetch<AppState>('/api/plan/approve', {
       method: 'POST',

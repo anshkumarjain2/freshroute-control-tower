@@ -726,6 +726,47 @@ class SimulationManager:
         db.commit()
         return self.replan_fair(db, "Rau Cold Store failure", auto_apply=False)
 
+    def apply_judge_scenario(
+        self,
+        db: Session,
+        vehicle_code: str = "TRK-2",
+        delay_min: float = 90.0,
+        target_ambient_c: float = 42.0,
+    ) -> dict:
+        """Judge Mode: apply custom truck, delay, and ambient temperature, then re-plan live."""
+        self.ensure_initialized(db)
+        veh = db.query(Vehicle).filter(Vehicle.code == vehicle_code).first()
+        if not veh:
+            raise ValueError(f"Vehicle {vehicle_code} not found")
+        veh.delay_minutes = round(delay_min, 1)
+        veh.status = "delayed" if delay_min > 0 else "idle"
+        if veh.code == "TRK-2":
+            self.truck2_delay_min = veh.delay_minutes
+
+        base_amb = ambient_temp_c(self.sim_time_min, self.weather_mode)
+        self.ambient_spike_delta_c = round(target_ambient_c - base_amb, 1)
+
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="judge_mode",
+                title=f"Judge scenario: {veh.code} +{delay_min:.0f}m @ {target_ambient_c:.1f}°C",
+                description=(
+                    f"Custom scenario applied: {veh.name} delayed {delay_min:.0f} min, "
+                    f"ambient set to {target_ambient_c:.1f}°C (delta {self.ambient_spike_delta_c:+.1f}°C). "
+                    f"Re-planned all strategies fairly for approval."
+                ),
+                target_vehicle_id=veh.id,
+                severity="warning",
+            )
+        )
+        db.commit()
+        return self.replan_fair(
+            db,
+            f"Judge mode ({veh.code} +{delay_min:.0f}m, {target_ambient_c:.1f}°C)",
+            auto_apply=False,
+        )
+
     def get_state(self, db: Session) -> dict:
         self.ensure_initialized(db)
         amb_now = ambient_temp_c(self.sim_time_min, self.weather_mode) + self.ambient_spike_delta_c

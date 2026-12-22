@@ -40,3 +40,29 @@ def test_feature1_last_safe_action_and_impossible_case():
         assert comp["strategies"]["fifo"]["total_loss_inr"] > 0
         d = client.post("/api/events/delay-truck2", json={"delay_min": 65}).json()
         assert d["proposed_plan"] is not None
+
+
+def test_feature2_judge_mode_replans_live():
+    with TestClient(app) as client:
+        client.post("/api/reset", json={"seed": 42, "weather_mode": "may_heatwave"})
+        r = client.post(
+            "/api/events/judge-mode",
+            json={"vehicle_code": "TRK-3", "delay_min": 120, "ambient_temp_c": 46},
+        )
+        assert r.status_code == 200
+        st = r.json()
+        assert st["ambient_temp_c"] == pytest_approx_or_close(46.0)
+        trk3 = next(v for v in st["vehicles"] if v["code"] == "TRK-3")
+        assert trk3["delay_minutes"] == 120.0
+        assert st["proposed_plan"] is not None
+        assert st["proposed_plan"]["version"] == 2
+        # Confirm FIFO comparison & delay demo still work
+        comp = client.get("/api/compare").json()
+        assert comp["strategies"]["fifo"]["total_loss_inr"] > 0
+
+
+def pytest_approx_or_close(expected: float, tol: float = 0.2):
+    class _Close:
+        def __eq__(self, other):
+            return abs(float(other) - expected) <= tol
+    return _Close()

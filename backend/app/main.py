@@ -32,6 +32,7 @@ from app.schemas import (
     BreakdownVehicleRequest,
     DelayTruck2Request,
     DelayVehicleRequest,
+    JudgeModeRequest,
     PlanApprovalRequest,
     ResetRequest,
     TempSpikeRequest,
@@ -186,6 +187,19 @@ def temp_spike(req: TempSpikeRequest = TempSpikeRequest(), db: Session = Depends
 @app.post("/api/events/cold-room-failure")
 def cold_room_failure(db: Session = Depends(get_db)):
     return sim_manager.trigger_cold_room_failure(db)
+
+
+@app.post("/api/events/judge-mode")
+def judge_mode(req: JudgeModeRequest, db: Session = Depends(get_db)):
+    try:
+        return sim_manager.apply_judge_scenario(
+            db,
+            vehicle_code=req.vehicle_code,
+            delay_min=req.delay_min,
+            target_ambient_c=req.ambient_temp_c,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/events/replan")
