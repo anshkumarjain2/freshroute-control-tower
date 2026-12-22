@@ -1125,3 +1125,117 @@ def compare_all_strategies(ctx: ScenarioContext, use_ortools: bool = True) -> di
             "gain_vs_fefo_inr": round(fefo.total_loss_inr - fr_full.total_loss_inr, 2),
         },
     }
+
+
+def compute_last_safe_action(
+    batch: BatchData,
+    ctx: ScenarioContext,
+    cold_used_kg: float = 0.0,
+    cold_crops: list[CropParams] | None = None,
+    step_min: int = 15,
+    max_lookahead_min: int = 480,
+) -> dict:
+    """Find the latest start time that still delivers `batch` in usable condition (>= safe threshold).
+
+    Simulates every feasible action (Reefer -> Mandi, Open -> Mandi, Cold Store, Secondary Buyers)
+    at increasing departure offsets from `ctx.sim_time_min`. If none works even now, says so.
+    """
+    mandi = ctx.locations_by_code.get("mandi_choithram")
+    if not mandi:
+        return {"has_safe_action": False, "action_label": "None", "reason": "No market configured."}
+
+    reefers = [v for v in ctx.vehicles if v.vehicle_type == "refrigerated" and v.status != "breakdown"]
+    opens = [v for v in ctx.vehicles if v.vehicle_type == "open" and v.status != "breakdown"]
+    stored_crops = cold_crops or []
+
+    # Candidate actions: (label, vehicle, destination)
+    candidates: list[tuple[str, VehicleData, LocationData]] = []
+    if reefers:
+        r_v = min(reefers, key=lambda v: v.delay_minutes)
+        candidates.append(("Reefer → Mandi", r_v, mandi))
+    if opens:
+        o_v = min(opens, key=lambda v: v.delay_minutes)
+        candidates.append(("Open → Mandi", o_v, mandi))
+
+    for loc in ctx.locations.values():
+        if loc.location_type == "cold_store" and reefers:
+            if _cold_store_allowed(batch, loc, ctx, cold_used_kg, stored_crops):
+                candidates.append((f"Cold Store ({loc.name.split()[0]})", reefers[0], loc))
+        elif loc.location_type == "secondary_buyer" and (opens or reefers):
+            v_fast = opens[0] if opens else reefers[0]
+            candidates.append((f"Rescue → {loc.name.split()[0]}", v_fast, loc))
+
+    if not candidates:
+        return {
+            "has_safe_action": False,
+            "best_action": None,
+            "latest_start_min": None,
+            "countdown_min": None,
+            "actions": [],
+            "label": "No safe action — no active vehicles",
+        }
+
+    action_results = []
+    best_action = None
+    best_latest: float | None = None
+
+    for label, veh, dest in candidates:
+        latest_ok: float | None = None
+        for offset in range(0, max_lookahead_min + 1, step_min):
+            depart = ctx.sim_time_min + offset
+            _p, _a, life_eval, loss_frac, _rec, _linr = _evaluate_batch_trip(
+                batch, veh, dest, depart, ctx, use_actual=False
+            )
+            if (1.0 - life_eval) >= ctx.safe_remaining_life_pct - 1e-6 and loss_frac <= 0.001:
+                latest_ok = depart
+            else:
+                break
+        if latest_ok is not None:
+            countdown = round(latest_ok - ctx.sim_time_min, 0)
+            action_results.append(
+                {
+                    "action": label,
+                    "vehicle_code": veh.code,
+                    "destination_code": dest.code,
+                    "latest_start_min": round(latest_ok, 1),
+                    "countdown_min": countdown,
+                    "safe": True,
+                }
+            )
+            if best_latest is None or latest_ok > best_latest:
+                best_latest = latest_ok
+                best_action = label
+        else:
+            action_results.append(
+                {
+                    "action": label,
+                    "vehicle_code": veh.code,
+                    "destination_code": dest.code,
+                    "latest_start_min": None,
+                    "countdown_min": None,
+                    "safe": False,
+                }
+            )
+
+    if best_latest is None:
+        return {
+            "has_safe_action": False,
+            "best_action": None,
+            "latest_start_min": None,
+            "countdown_min": None,
+            "actions": action_results,
+            "label": "No safe action — cannot meet 30% usable threshold",
+        }
+
+    best_cd = round(best_latest - ctx.sim_time_min, 0)
+    hh = int((6 + best_latest // 60) % 24)
+    mm = int(best_latest % 60)
+    return {
+        "has_safe_action": True,
+        "best_action": best_action,
+        "latest_start_min": round(best_latest, 1),
+        "latest_clock": f"{hh:02d}:{mm:02d}",
+        "countdown_min": best_cd,
+        "actions": action_results,
+        "label": f"{best_action} by {hh:02d}:{mm:02d} ({int(best_cd)}m left)",
+    }

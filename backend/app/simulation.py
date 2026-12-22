@@ -24,6 +24,7 @@ from app.planner import (
     PlannedStop,
     ScenarioContext,
     compare_all_strategies,
+    compute_last_safe_action,
 )
 from app.seed import _crop_to_params, reset_and_seed_db
 from app.shelf_life import (
@@ -735,7 +736,18 @@ class SimulationManager:
         batches = db.query(Batch).all()
         batches_by_id = {b.id: b for b in batches}
 
-        # Risk-ranked batches with live countdowns
+        # Build lightweight context for computing Last Safe Action deadlines
+        lsa_ctx = build_context_from_db(
+            db,
+            seed=self.seed,
+            weather_mode=self.weather_mode,
+            sim_time_min=self.sim_time_min,
+            cold_room_failed=self.cold_room_failed,
+            ambient_spike_delta_c=self.ambient_spike_delta_c,
+        )
+        lsa_batch_map = {bd.id: bd for bd in lsa_ctx.batches}
+
+        # Risk-ranked batches with live countdowns + Last Safe Action deadlines
         batch_cards = []
         for b in batches:
             cparams = _crop_to_params(b.crop)
@@ -745,6 +757,11 @@ class SimulationManager:
             urg = urgency_score(cparams, b.weight_kg, b.current_life_used, amb_now)
             dest = locs_by_id.get(b.assigned_destination_id) if b.assigned_destination_id else None
             veh = vehs_by_id.get(b.assigned_vehicle_id) if b.assigned_vehicle_id else None
+            lsa = (
+                compute_last_safe_action(lsa_batch_map[b.id], lsa_ctx, step_min=20, max_lookahead_min=480)
+                if b.status == "waiting" and b.id in lsa_batch_map
+                else None
+            )
             batch_cards.append(
                 {
                     "id": b.id,
@@ -775,6 +792,7 @@ class SimulationManager:
                     "farmer_phone": b.farmer_phone,
                     "loss_pct": b.loss_pct,
                     "recovered_inr": b.recovered_inr,
+                    "last_safe_action": lsa,
                 }
             )
         batch_cards.sort(key=lambda x: (-x["urgency_score"], x["remaining_hours"]))

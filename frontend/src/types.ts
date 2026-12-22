@@ -55,6 +55,14 @@ export interface BatchItem {
   farmer_phone: string;
   loss_pct: number | null;
   recovered_inr: number | null;
+  last_safe_action?: {
+    has_safe_action: boolean;
+    best_action: string | null;
+    latest_start_min: number | null;
+    latest_clock?: string;
+    countdown_min: number | null;
+    label: string;
+  } | null;
 }
 
 export interface EventItem {

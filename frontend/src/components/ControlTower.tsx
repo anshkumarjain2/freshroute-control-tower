@@ -291,6 +291,19 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
                     <span className="text-slate-200">{b.assigned_vehicle_code || 'Unassigned'}</span> →{' '}
                     <span className="text-sky-300">{b.assigned_destination_name || 'Mandi'}</span>
                   </div>
+                  {b.last_safe_action && (
+                    <div
+                      className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                        b.last_safe_action.has_safe_action
+                          ? (b.last_safe_action.countdown_min ?? 999) <= 60
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-sky-500/15 text-sky-300'
+                          : 'bg-red-500/25 text-red-300'
+                      }`}
+                    >
+                      Last safe: {b.last_safe_action.label}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 text-right">
                   <div>
