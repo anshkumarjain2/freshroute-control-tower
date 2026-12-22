@@ -12,6 +12,7 @@ import {
   Sun,
   Snowflake,
   User,
+  Warehouse,
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
 import { api } from './api';
@@ -23,19 +24,22 @@ import type {
   CompareResponse,
   CropParamItem,
   PlanViewResponse,
+  WarehousesResponse,
 } from './types';
 import { AuthGate } from './components/AuthGate';
 import { ControlTower } from './components/ControlTower';
 import { PlanView } from './components/PlanView';
+import { WarehouseView } from './components/WarehouseView';
 import { CompareView } from './components/CompareView';
 import { useVoiceAssistant } from './components/VoiceBar';
 
-type TabKey = 'tower' | 'plan' | 'compare';
+type TabKey = 'tower' | 'plan' | 'warehouses' | 'compare';
 
 export default function App() {
   const [tab, setTab] = useState<TabKey>('tower');
   const [state, setState] = useState<AppState | null>(null);
   const [planView, setPlanView] = useState<PlanViewResponse | null>(null);
+  const [warehouses, setWarehouses] = useState<WarehousesResponse | null>(null);
   const [compare, setCompare] = useState<CompareResponse | null>(null);
   const [crops, setCrops] = useState<CropParamItem[]>([]);
   const [benchmark, setBenchmark] = useState<BenchmarkResponse | null>(null);
@@ -80,9 +84,10 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [s, p, c, cr, bm, rns] = await Promise.all([
+      const [s, p, wh, c, cr, bm, rns] = await Promise.all([
         api.getState(),
         api.getPlan(),
+        api.getWarehouses(),
         api.getCompare(),
         api.getCrops(),
         api.getLatestBenchmark(),
@@ -90,6 +95,7 @@ export default function App() {
       ]);
       setState(s);
       setPlanView(p);
+      setWarehouses(wh);
       setCompare(c);
       setCrops(cr);
       setRuns(rns);
@@ -160,12 +166,14 @@ export default function App() {
       if (res.open_screen) {
         setTab(res.open_screen);
       }
-      const [p, c, rns] = await Promise.all([
+      const [p, wh, c, rns] = await Promise.all([
         api.getPlan(),
+        api.getWarehouses(),
         api.getCompare(),
         api.getAgentRuns(10),
       ]);
       setPlanView(p);
+      setWarehouses(wh);
       setCompare(c);
       setRuns(rns);
       voiceRef.current?.(res.reply, res.language);
@@ -200,14 +208,42 @@ export default function App() {
     }
   }, [state, voice]);
 
+  const handleWarehouseUpdate = async (payload: {
+    location_code: string;
+    cold_temp_c?: number;
+    cold_capacity_kg?: number;
+    restore?: boolean;
+  }) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const wh = await api.updateWarehouse(payload);
+      setWarehouses(wh);
+      const [s, p, c] = await Promise.all([api.getState(), api.getPlan(), api.getCompare()]);
+      setState(s);
+      setPlanView(p);
+      setCompare(c);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Warehouse update failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleAction = async (fn: () => Promise<AppState>) => {
     setBusy(true);
     setError(null);
     try {
       const next = await fn();
       setState(next);
-      const [p, c, rns] = await Promise.all([api.getPlan(), api.getCompare(), api.getAgentRuns(10)]);
+      const [p, wh, c, rns] = await Promise.all([
+        api.getPlan(),
+        api.getWarehouses(),
+        api.getCompare(),
+        api.getAgentRuns(10),
+      ]);
       setPlanView(p);
+      setWarehouses(wh);
       setCompare(c);
       setRuns(rns);
     } catch (e) {
@@ -227,8 +263,14 @@ export default function App() {
       const mode = weatherMode || state?.weather_mode || 'may_heatwave';
       const res = await api.reset(42, mode);
       setState(res.state);
-      const [p, c, rns] = await Promise.all([api.getPlan(), api.getCompare(), api.getAgentRuns(10)]);
+      const [p, wh, c, rns] = await Promise.all([
+        api.getPlan(),
+        api.getWarehouses(),
+        api.getCompare(),
+        api.getAgentRuns(10),
+      ]);
       setPlanView(p);
+      setWarehouses(wh);
       setCompare(c);
       setRuns(rns);
       voice.setCaption('Demo reset to Seed 42.');
@@ -274,6 +316,7 @@ export default function App() {
             {[
               { id: 'tower' as TabKey, label: 'Control Tower', icon: Activity },
               { id: 'plan' as TabKey, label: 'Plan', icon: CalendarClock },
+              { id: 'warehouses' as TabKey, label: 'Warehouses', icon: Warehouse },
               { id: 'compare' as TabKey, label: 'Compare', icon: BarChart3 },
             ].map(({ id, label, icon: Icon }) => (
               <button
@@ -422,6 +465,13 @@ export default function App() {
             crops={crops}
             onApprovePlan={() => void handleAction(() => api.approvePlan(planView?.proposed?.id))}
             onRejectPlan={() => void handleAction(() => api.rejectPlan(planView?.proposed?.id))}
+          />
+        ) : tab === 'warehouses' ? (
+          <WarehouseView
+            data={warehouses}
+            busy={busy}
+            onUpdate={(payload) => void handleWarehouseUpdate(payload)}
+            onTriggerFailure={() => void handleAgentCommand('Cold room failure', 'command')}
           />
         ) : (
           <CompareView

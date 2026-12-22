@@ -91,7 +91,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         {!isSupabaseConfigured && (
           <div className="mt-4 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-xs text-amber-200">
             <WifiOff className="h-4 w-4 shrink-0" />
-            Supabase env vars not set in this offline build — use Guest Demo Mode below.
+            Supabase env vars not set in this build — add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY, or continue as guest.
           </div>
         )}
 
@@ -206,7 +206,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           onClick={onContinueGuest}
           className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 bg-slate-800 py-2.5 text-sm font-bold text-slate-100 transition hover:bg-slate-700"
         >
-          Continue as Guest (Offline Demo)
+          Continue to Demo as Guest
           <ArrowRight className="h-4 w-4" />
         </button>
       </div>

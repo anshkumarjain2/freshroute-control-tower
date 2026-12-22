@@ -63,11 +63,11 @@ export function useVoiceAssistant(onTranscript: (text: string) => void) {
         const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
         if (blob.size < 400) return;
         try {
-          setCaption('Transcribing offline with faster-whisper...');
+          setCaption('Transcribing speech...');
           const res = await api.transcribeAudio(blob, voiceLang);
           if (res.text) onTranscript(res.text);
         } catch {
-          setCaption('Offline speech model not downloaded yet — use the text box or run setup.bat.');
+          setCaption('Speech recognition unavailable in this browser — use Chrome/Edge or the text box.');
         }
       };
       mediaRecRef.current = mr;

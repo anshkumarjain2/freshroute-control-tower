@@ -892,6 +892,127 @@ class SimulationManager:
             "has_proposal": proposed is not None,
         }
 
+    def get_warehouses_view(self, db: Session) -> dict:
+        """Detailed warehouse / cold-storage view with chilling & ethylene compatibility matrix."""
+        self.ensure_initialized(db)
+        amb_now = ambient_temp_c(self.sim_time_min, self.weather_mode) + self.ambient_spike_delta_c
+        cold_locs = db.query(Location).filter(Location.location_type == "cold_store").all()
+        active_fr = self._get_latest_plan(db, "freshroute", approval_status="applied")
+        proposed_fr = self._get_latest_plan(db, "freshroute", approval_status="proposed")
+        plan_row = proposed_fr or active_fr
+        summary = json.loads(plan_row.summary_json or "{}") if plan_row else {}
+        stored_codes = set(summary.get("cold_store_batches", []))
+        batches = db.query(Batch).order_by(Batch.code).all()
+
+        from app.shelf_life import has_ethylene_conflict
+
+        stored_crops = [_crop_to_params(b.crop) for b in batches if b.code in stored_codes]
+        warehouses_out = []
+        for loc in cold_locs:
+            eff_temp = (amb_now - 4.0) if self.cold_room_failed else (loc.cold_temp_c if loc.cold_temp_c is not None else 3.5)
+            used_kg = sum(b.weight_kg for b in batches if b.code in stored_codes)
+            compatibility = []
+            for b in batches:
+                cp = _crop_to_params(b.crop)
+                is_stored = b.code in stored_codes
+                chill_violation = eff_temp < cp.chilling_limit_c
+                eth_conflict = (not is_stored) and any(has_ethylene_conflict(cp, sc) for sc in stored_crops)
+                fits_cap = is_stored or (used_kg + b.weight_kg <= loc.cold_capacity_kg + 1e-6)
+                if is_stored:
+                    status = "stored"
+                    reason = f"Assigned to {loc.name} ({eff_temp:.1f}°C)."
+                elif self.cold_room_failed:
+                    status = "blocked_outage"
+                    reason = f"Cold room failed (chamber at {eff_temp:.1f}°C)."
+                elif chill_violation:
+                    status = "blocked_chilling"
+                    reason = f"Chilling injury risk: {cp.name} limit is {cp.chilling_limit_c:.0f}°C > {eff_temp:.1f}°C chamber."
+                elif eth_conflict:
+                    status = "blocked_ethylene"
+                    reason = f"Ethylene conflict with stored produce ({'producer' if cp.ethylene_producer else 'sensitive'})."
+                elif not fits_cap:
+                    status = "blocked_capacity"
+                    reason = f"Exceeds remaining capacity ({loc.cold_capacity_kg - used_kg:.0f} kg free < {b.weight_kg:.0f} kg)."
+                else:
+                    status = "eligible"
+                    reason = f"Safe to store ({eff_temp:.1f}°C ≥ {cp.chilling_limit_c:.0f}°C chilling limit)."
+                compatibility.append(
+                    {
+                        "batch_code": b.code,
+                        "crop_name": b.crop.name,
+                        "origin_name": b.origin_location.name,
+                        "weight_kg": b.weight_kg,
+                        "chilling_limit_c": cp.chilling_limit_c,
+                        "ethylene_producer": cp.ethylene_producer,
+                        "ethylene_sensitive": cp.ethylene_sensitive,
+                        "remaining_pct": remaining_pct(b.current_life_used),
+                        "status": status,
+                        "reason": reason,
+                    }
+                )
+            warehouses_out.append(
+                {
+                    "id": loc.id,
+                    "code": loc.code,
+                    "name": loc.name,
+                    "lat": loc.lat,
+                    "lon": loc.lon,
+                    "set_temp_c": loc.cold_temp_c if loc.cold_temp_c is not None else 3.5,
+                    "effective_temp_c": round(eff_temp, 1),
+                    "capacity_kg": loc.cold_capacity_kg,
+                    "used_kg": round(used_kg, 1),
+                    "available_kg": round(max(0.0, loc.cold_capacity_kg - used_kg), 1),
+                    "utilization_pct": round((used_kg / max(1.0, loc.cold_capacity_kg)) * 100.0, 1),
+                    "price_multiplier": loc.price_multiplier,
+                    "failed": self.cold_room_failed,
+                    "stored_batches": sorted(stored_codes),
+                    "plan_version": plan_row.version if plan_row else 1,
+                    "plan_approval_status": plan_row.approval_status if plan_row else "applied",
+                    "notes": loc.notes,
+                    "compatibility": compatibility,
+                }
+            )
+        return {
+            "ambient_temp_c": round(amb_now, 1),
+            "cold_room_failed": self.cold_room_failed,
+            "warehouses": warehouses_out,
+        }
+
+    def update_warehouse(
+        self,
+        db: Session,
+        location_code: str = "cold_rau",
+        cold_temp_c: float | None = None,
+        cold_capacity_kg: float | None = None,
+        restore: bool = False,
+    ) -> dict:
+        self.ensure_initialized(db)
+        loc = db.query(Location).filter(Location.code == location_code, Location.location_type == "cold_store").first()
+        if not loc:
+            raise ValueError(f"Cold-store warehouse '{location_code}' not found")
+        if cold_temp_c is not None:
+            loc.cold_temp_c = round(cold_temp_c, 1)
+        if cold_capacity_kg is not None:
+            loc.cold_capacity_kg = round(cold_capacity_kg, 0)
+        if restore:
+            self.cold_room_failed = False
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="warehouse_update",
+                title=f"Updated {loc.name}",
+                description=(
+                    f"Set temp {loc.cold_temp_c:.1f}°C, capacity {loc.cold_capacity_kg:.0f} kg"
+                    f"{' (compressor restored)' if restore else ''}. Proposed new plan for approval."
+                ),
+                target_location_id=loc.id,
+                severity="info",
+            )
+        )
+        db.commit()
+        self.replan_fair(db, f"{loc.name} settings updated", auto_apply=False)
+        return self.get_warehouses_view(db)
+
     def get_compare_view(self, db: Session) -> dict:
         self.ensure_initialized(db)
         locs_by_id = {l.id: l for l in db.query(Location).all()}

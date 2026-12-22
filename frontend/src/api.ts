@@ -8,6 +8,7 @@ import type {
   CropParamItem,
   PlanViewResponse,
   SmsPreview,
+  WarehousesResponse,
 } from './types';
 
 async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
@@ -83,6 +84,17 @@ export const api = {
     return res.json() as Promise<{ text: string; language: string; engine: string }>;
   },
   getPlan: () => apiFetch<PlanViewResponse>('/api/plan'),
+  getWarehouses: () => apiFetch<WarehousesResponse>('/api/warehouses'),
+  updateWarehouse: (payload: {
+    location_code?: string;
+    cold_temp_c?: number;
+    cold_capacity_kg?: number;
+    restore?: boolean;
+  }) =>
+    apiFetch<WarehousesResponse>('/api/warehouses/update', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getCompare: () => apiFetch<CompareResponse>('/api/compare'),
   getCrops: () => apiFetch<CropParamItem[]>('/api/crops'),
   getLatestBenchmark: () => apiFetch<BenchmarkResponse | null>('/api/benchmark/latest'),

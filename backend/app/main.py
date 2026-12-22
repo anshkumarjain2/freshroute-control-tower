@@ -39,6 +39,7 @@ from app.schemas import (
     UpsertBatchRequest,
     UpsertFarmRequest,
     UpsertVehicleRequest,
+    WarehouseUpdateRequest,
 )
 from app.seed import _crop_to_params
 from app.shelf_life import remaining_hours, remaining_pct
@@ -239,6 +240,25 @@ def upsert_farm(req: UpsertFarmRequest, db: Session = Depends(get_db)):
 @app.get("/api/plan")
 def get_plan(db: Session = Depends(get_db)):
     return sim_manager.get_plan_view(db)
+
+
+@app.get("/api/warehouses")
+def get_warehouses(db: Session = Depends(get_db)):
+    return sim_manager.get_warehouses_view(db)
+
+
+@app.post("/api/warehouses/update")
+def update_warehouse(req: WarehouseUpdateRequest, db: Session = Depends(get_db)):
+    try:
+        return sim_manager.update_warehouse(
+            db,
+            location_code=req.location_code,
+            cold_temp_c=req.cold_temp_c,
+            cold_capacity_kg=req.cold_capacity_kg,
+            restore=req.restore,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.get("/api/compare")

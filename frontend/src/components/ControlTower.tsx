@@ -410,7 +410,7 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
                   {smsModal.hindi}
                 </div>
                 <div className="text-[11px] text-slate-500">
-                  Preview only — zero external SMS API keys required for offline hackathon demo.
+                  Preview only — ready to connect to your SMS/WhatsApp provider (e.g., Twilio/MSG91).
                 </div>
               </div>
             ) : null}

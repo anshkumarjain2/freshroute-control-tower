@@ -129,7 +129,7 @@ export const AgentRoom: React.FC<AgentRoomProps> = ({
             }`}
           >
             {llmConfigured ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-            {llmConfigured ? llmModel.replace('gemini/', '') : 'Offline mode'}
+            {llmConfigured ? llmModel.replace('gemini/', '') : 'Gemini key missing'}
           </span>
 
           <button

@@ -62,7 +62,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   stops,
   coldRoomFailed,
 }) => {
-  const [showTiles, setShowTiles] = useState(false); // Default offline-safe mode so zero broken tile flashes
+  const [showTiles, setShowTiles] = useState(true); // Live OpenStreetMap tiles enabled by default
 
   const routesByVehicle = useMemo(() => {
     const grouped: Record<string, Array<[number, number]>> = {};
@@ -85,16 +85,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
   return (
     <div className="relative h-[440px] w-full overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-lg">
-      {/* Offline Map Header Overlay */}
+      {/* Map Header Overlay */}
       <div className="pointer-events-none absolute left-3 top-3 z-[500] flex items-center gap-2 rounded-lg border border-slate-700/90 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-slate-200 backdrop-blur">
         <span className="h-2 w-2 rounded-full bg-emerald-400" />
-        <span>Indore Corridor Map · {showTiles ? 'Tiles + Vector' : 'Offline Vector Mode'}</span>
+        <span>Indore Live Corridor Map · {showTiles ? 'OpenStreetMap' : 'Vector Grid'}</span>
       </div>
       <button
         onClick={() => setShowTiles((t) => !t)}
         className="absolute right-3 top-3 z-[500] rounded-lg border border-slate-600 bg-slate-950/90 px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-800"
       >
-        {showTiles ? 'Switch to Offline Vector' : 'Try Map Tiles'}
+        {showTiles ? 'Hide Tiles' : 'Show Map Tiles'}
       </button>
 
       {/* Legend */}
@@ -115,7 +115,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         {showTiles && (
           <TileLayer
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-            opacity={0.45}
+            opacity={0.75}
           />
         )}
 

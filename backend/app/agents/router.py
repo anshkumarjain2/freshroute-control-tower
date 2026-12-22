@@ -130,6 +130,11 @@ def match_command(text: str) -> MatchedCommand | None:
     ):
         return MatchedCommand(tool_name="get_comparison", arguments={"open_screen": "compare"}, language=lang, is_question=True, agent_hint="compare")
     if (
+        re.search(r"(open|show|go\s+to|dikhao|kholo|खोलो|दिखाओ).*(warehouse|cold\s*store|cold\s*room|storage|गोदाम)", lower)
+        or re.search(r"(warehouse|cold\s*store|cold\s*room|storage|गोदाम).*(screen|tab|dikhao|kholo|खोलो|दिखाओ)", lower)
+    ):
+        return MatchedCommand(tool_name="open_screen", arguments={"screen": "warehouses"}, language=lang)
+    if (
         re.search(r"(open|show|go\s+to|dikhao|kholo|खोलो|दिखाओ).*(plan|timeline|schedule|योजना|टाइमलाइन)", lower)
         or re.search(r"(plan|timeline|schedule|योजना|टाइमलाइन).*(screen|tab|dikhao|kholo|खोलो|दिखाओ)", lower)
     ):

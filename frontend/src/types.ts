@@ -261,7 +261,7 @@ export interface AgentCommandResponse {
   tool_name: string | null;
   ui_control?: string | null;
   ui_arguments?: Record<string, unknown> | null;
-  open_screen?: 'tower' | 'plan' | 'compare' | null;
+  open_screen?: 'tower' | 'plan' | 'warehouses' | 'compare' | null;
   proposed_plan_id?: number | null;
   is_disruption?: boolean;
   agent_run: AgentRunItem;
@@ -346,4 +346,50 @@ export interface SmsPreview {
   farmer_phone: string;
   english: string;
   hindi: string;
+}
+
+export interface WarehouseCompatItem {
+  batch_code: string;
+  crop_name: string;
+  origin_name: string;
+  weight_kg: number;
+  chilling_limit_c: number;
+  ethylene_producer: boolean;
+  ethylene_sensitive: boolean;
+  remaining_pct: number;
+  status:
+    | 'stored'
+    | 'eligible'
+    | 'blocked_chilling'
+    | 'blocked_ethylene'
+    | 'blocked_capacity'
+    | 'blocked_outage';
+  reason: string;
+}
+
+export interface WarehouseItem {
+  id: number;
+  code: string;
+  name: string;
+  lat: number;
+  lon: number;
+  set_temp_c: number;
+  effective_temp_c: number;
+  capacity_kg: number;
+  used_kg: number;
+  available_kg: number;
+  utilization_pct: number;
+  price_multiplier: number;
+  failed: boolean;
+  stored_batches: string[];
+  plan_version: number;
+  plan_approval_status: string;
+  notes: string;
+  compatibility: WarehouseCompatItem[];
+}
+
+export interface WarehousesResponse {
+  ambient_temp_c: number;
+  cold_room_failed: boolean;
+  warehouses: WarehouseItem[];
 }

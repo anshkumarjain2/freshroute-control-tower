@@ -69,3 +69,10 @@ class UpsertFarmRequest(BaseModel):
     name: str
     lat: float = Field(ge=-90.0, le=90.0)
     lon: float = Field(ge=-180.0, le=180.0)
+
+
+class WarehouseUpdateRequest(BaseModel):
+    location_code: str = Field(default="cold_rau")
+    cold_temp_c: float | None = Field(default=None, ge=-2.0, le=25.0)
+    cold_capacity_kg: float | None = Field(default=None, ge=100.0, le=20000.0)
+    restore: bool = False
