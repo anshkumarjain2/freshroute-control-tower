@@ -292,7 +292,15 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-surface font-body text-ink">
+    <div
+      className="relative min-h-screen font-body text-ink"
+      style={{
+        backgroundImage: "linear-gradient(rgba(244, 248, 252, 0.50), rgba(244, 248, 252, 0.60)), url('/bg-freshroute.jpg')",
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        backgroundAttachment: 'fixed',
+      }}
+    >
       {/* Clean Bright Top Control Bar */}
       <header className="sticky top-0 z-[1000] border-b border-outline-soft bg-surface-lowest/95 backdrop-blur">
         <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
