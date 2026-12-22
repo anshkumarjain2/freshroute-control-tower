@@ -4,8 +4,8 @@
 
 @layer base {
   body {
-    background-color: #020617;
-    color: #f1f5f9;
+    background-color: #f4f8fb;
+    color: #10202b;
     font-feature-settings: "tnum" on, "lnum" on;
   }
 }
@@ -14,13 +14,118 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Override Leaflet container styling for seamless offline dark-mode map */
-.leaflet-container {
-  background: radial-gradient(circle at 55% 58%, #1e293b 0%, #0f172a 60%, #020617 100%) !important;
-  font-family: "Segoe UI", system-ui, sans-serif !important;
-}
-
 .freshroute-marker {
   background: transparent !important;
   border: none !important;
+}
+
+/* Living Control Tower SVG animations */
+@keyframes spinWheel {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes truckBounce {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-2px); }
+}
+@keyframes smokePuff {
+  0% { transform: translate(0, 0) scale(0.7); opacity: 0.85; }
+  100% { transform: translate(-10px, -16px) scale(1.5); opacity: 0; }
+}
+@keyframes hazardBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.18; }
+}
+@keyframes farmerWave {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-28deg); }
+}
+@keyframes drawRoute {
+  from { stroke-dashoffset: 260; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes roadFlow {
+  from { stroke-dashoffset: 36; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes mouthTalk {
+  0%, 100% { transform: scaleY(0.4); }
+  50% { transform: scaleY(1.25); }
+}
+@keyframes frostDrift {
+  0%, 100% { transform: translateY(0px); opacity: 0.9; }
+  50% { transform: translateY(-4px); opacity: 0.35; }
+}
+@keyframes crateFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes statusPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.55; }
+}
+
+.anim-wheel {
+  animation: spinWheel 0.75s linear infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-bounce {
+  animation: truckBounce 0.75s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-smoke {
+  animation: smokePuff 1.6s ease-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-hazard {
+  animation: hazardBlink 0.9s linear infinite;
+}
+.anim-wave {
+  animation: farmerWave 1.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: bottom center;
+}
+.anim-route {
+  stroke-dasharray: 14 8;
+  animation: roadFlow 1.2s linear infinite;
+}
+.anim-road {
+  animation: roadFlow 1.4s linear infinite;
+}
+.anim-talk {
+  animation: mouthTalk 0.35s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-frost {
+  animation: frostDrift 2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-crate {
+  animation: crateFloat 2.2s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.anim-pulse {
+  animation: statusPulse 1.6s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.animations-off *,
+.animations-off *::before,
+.animations-off *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

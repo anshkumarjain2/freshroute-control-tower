@@ -123,17 +123,17 @@ export const GoogleMapCanvas: React.FC<GoogleMapCanvasProps> = ({
   const effectiveMapId = mapId && mapId.trim() ? mapId.trim() : 'DEMO_MAP_ID';
 
   return (
-    <div className="relative h-[440px] w-full overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-lg">
-      <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2 rounded-lg border border-slate-700/90 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-slate-200 backdrop-blur">
-        <span className="h-2 w-2 rounded-full bg-emerald-400" />
+    <div className="relative h-[370px] w-full overflow-hidden rounded-xl border border-outline-soft bg-surface-low shadow-sm">
+      <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2 rounded-lg border border-outline-soft bg-surface-lowest/95 px-3 py-1.5 text-xs font-bold text-ink shadow-sm backdrop-blur">
+        <span className="h-2 w-2 rounded-full bg-safe" />
         <span>Indore Live Corridor · Google Maps</span>
       </div>
 
-      <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap gap-3 rounded-lg border border-slate-700/90 bg-slate-950/90 px-3 py-1.5 text-[11px] font-medium text-slate-300">
-        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-500" /> Mandi (M)</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-sky-500" /> Cold Store (C)</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-amber-500" /> Buyer (B)</span>
-        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-slate-500" /> Farm (F)</span>
+      <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap gap-3 rounded-lg border border-outline-soft bg-surface-lowest/95 px-3 py-1.5 text-[11px] font-bold text-ink shadow-sm">
+        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-safe" /> Mandi (M)</span>
+        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-primary" /> Cold Store (C)</span>
+        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-warning" /> Buyer (B)</span>
+        <span className="flex items-center gap-1"><span className="inline-block h-2.5 w-2.5 rounded-full bg-outline" /> Farm (F)</span>
       </div>
 
       <APIProvider apiKey={apiKey} language="en" region="IN">

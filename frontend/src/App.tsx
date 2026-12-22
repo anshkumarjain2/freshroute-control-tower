@@ -3,14 +3,15 @@ import {
   Activity,
   BarChart3,
   CalendarClock,
+  CheckCircle2,
   LogIn,
   LogOut,
   Pause,
   Play,
   RotateCcw,
-  Sprout,
-  Sun,
   Snowflake,
+  Sparkles,
+  Sun,
   User,
   Warehouse,
 } from 'lucide-react';
@@ -55,6 +56,7 @@ export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [guestMode, setGuestMode] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [animationsOff, setAnimationsOff] = useState(false);
 
   const warnedRef = useRef<Set<string>>(new Set());
 
@@ -294,93 +296,138 @@ export default function App() {
     }
   };
 
+  const fifoBeatPct =
+    state && state.kpi_summary.fifo_loss_inr > 0
+      ? Math.round((state.kpi_summary.saved_vs_fifo_inr / state.kpi_summary.fifo_loss_inr) * 100)
+      : 0;
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="sticky top-0 z-[1000] border-b border-slate-800 bg-slate-950/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 shadow-lg shadow-emerald-900/50">
-              <Sprout className="h-6 w-6 text-white" />
+    <div className={`min-h-screen bg-surface font-body text-ink ${animationsOff ? 'animations-off' : ''}`}>
+      {/* Bright Indian Truck-Art Top Control Bar */}
+      <header className="sticky top-0 z-[1000] border-b border-outline-soft bg-surface-lowest/95 backdrop-blur">
+        <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
+          {/* Logo + Nav */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2.5">
+              {/* Hand-painted mini truck emblem */}
+              <svg width="38" height="26" viewBox="0 0 34 24" fill="none" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="14" rx="3" fill="#12499C" />
+                <rect x="4" y="6" width="16" height="4" rx="1" fill="#F2A900" />
+                <path d="M22 8H28L32 13V18H22V8Z" fill="#14663A" />
+                <rect x="24" y="10" width="5" height="4" rx="1" fill="#E5EFF7" />
+                <circle cx="8" cy="19" r="3" fill="#10202B" />
+                <circle cx="26" cy="19" r="3" fill="#10202B" />
+              </svg>
+              <div>
+                <h1 className="font-headline text-xl font-bold leading-none text-ink">
+                  FreshRoute Indore
+                </h1>
+                <p className="mt-0.5 text-[11px] font-medium leading-none text-ink-muted">
+                  Living produce control tower
+                </p>
+              </div>
             </div>
-            <div>
-              <h1 className="text-lg font-extrabold leading-tight tracking-tight text-white">
-                FreshRoute <span className="text-xs font-semibold text-emerald-400">INDORE</span>
-              </h1>
-              <p className="text-[11px] text-slate-400">
-                Shelf-Life Aware Logistics · CrewAI + OR-Tools
-              </p>
-            </div>
+
+            <nav
+              aria-label="Primary views"
+              className="flex items-center gap-1 rounded-lg border border-outline-soft bg-surface-low p-1"
+            >
+              {[
+                { id: 'tower' as TabKey, label: 'Control Tower', icon: Activity },
+                { id: 'plan' as TabKey, label: 'Plan', icon: CalendarClock },
+                { id: 'warehouses' as TabKey, label: 'Warehouses', icon: Warehouse },
+                { id: 'compare' as TabKey, label: 'Compare', icon: BarChart3 },
+              ].map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition ${
+                    tab === id
+                      ? 'bg-primary text-on-primary shadow-sm'
+                      : 'text-ink hover:bg-surface-mid'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {label}
+                </button>
+              ))}
+            </nav>
           </div>
 
-          <nav className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1">
-            {[
-              { id: 'tower' as TabKey, label: 'Control Tower', icon: Activity },
-              { id: 'plan' as TabKey, label: 'Plan', icon: CalendarClock },
-              { id: 'warehouses' as TabKey, label: 'Warehouses', icon: Warehouse },
-              { id: 'compare' as TabKey, label: 'Compare', icon: BarChart3 },
-            ].map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                onClick={() => setTab(id)}
-                className={`flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-bold transition ${
-                  tab === id
-                    ? 'bg-emerald-600 text-white shadow'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4" />
-                {label}
-              </button>
-            ))}
-          </nav>
-
+          {/* Right Live Controls */}
           <div className="flex flex-wrap items-center gap-2">
             {state && (
-              <div className="tabular-nums rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-extrabold text-amber-300">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-extrabold ${
+                  fifoBeatPct >= 0 ? 'bg-safe text-on-safe' : 'bg-danger text-on-danger'
+                }`}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                FIFO beat {fifoBeatPct >= 0 ? `+${fifoBeatPct}%` : `${fifoBeatPct}%`}
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setAnimationsOff((off) => !off)}
+              aria-pressed={animationsOff}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                animationsOff
+                  ? 'border-warning bg-warning-container text-on-warning-container'
+                  : 'border-outline-soft bg-surface-lowest text-ink hover:bg-surface-low'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {animationsOff ? 'Animations on' : 'Animations off'}
+            </button>
+
+            {state && (
+              <div className="tabular-nums rounded-lg border border-outline-soft bg-surface-low px-2.5 py-1 text-xs font-extrabold text-ink">
                 {state.clock_label}
               </div>
             )}
 
-            <div className="flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs font-bold">
+            <div className="flex rounded-lg border border-outline-soft bg-surface-low p-0.5 text-[11px] font-bold">
               <button
                 disabled={busy}
                 onClick={() => handleReset('may_heatwave')}
-                className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 ${
+                className={`flex items-center gap-1 rounded-md px-2 py-1 ${
                   state?.weather_mode === 'may_heatwave'
-                    ? 'bg-amber-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-warning text-on-warning'
+                    : 'text-ink-muted hover:text-ink'
                 }`}
               >
-                <Sun className="h-3.5 w-3.5" />
+                <Sun className="h-3 w-3" />
                 May Heat
               </button>
               <button
                 disabled={busy}
                 onClick={() => handleReset('december')}
-                className={`flex items-center gap-1 rounded-md px-2.5 py-1.5 ${
+                className={`flex items-center gap-1 rounded-md px-2 py-1 ${
                   state?.weather_mode === 'december'
-                    ? 'bg-sky-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-primary text-on-primary'
+                    : 'text-ink-muted hover:text-ink'
                 }`}
               >
-                <Snowflake className="h-3.5 w-3.5" />
+                <Snowflake className="h-3 w-3" />
                 Dec
               </button>
             </div>
 
             <button
               onClick={() => setPlaying((p) => !p)}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-bold ${
-                playing ? 'bg-amber-600 text-white' : 'bg-sky-600 text-white hover:bg-sky-500'
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold ${
+                playing ? 'bg-warning text-on-warning' : 'bg-primary text-on-primary hover:opacity-95'
               }`}
             >
-              {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+              {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
               {playing ? 'Pause' : 'Play'}
             </button>
             <select
               value={speed}
               onChange={(e) => setSpeed(Number(e.target.value))}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs font-bold text-slate-200"
+              className="rounded-lg border border-outline-soft bg-surface-lowest px-2 py-1 text-xs font-bold text-ink"
             >
               <option value={5}>5m/s</option>
               <option value={10}>10m/s</option>
@@ -391,22 +438,22 @@ export default function App() {
             <button
               disabled={busy}
               onClick={() => setConfirmReset(true)}
-              className="flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-sm font-bold text-white hover:bg-slate-700 disabled:opacity-50"
+              className="flex items-center gap-1 rounded-lg border border-outline-soft bg-surface-lowest px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-low disabled:opacity-50"
             >
-              <RotateCcw className="h-4 w-4" />
-              Reset Demo
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset
             </button>
 
             {session ? (
-              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1 text-xs">
-                <User className="h-3.5 w-3.5 text-emerald-400" />
-                <span className="max-w-[140px] truncate font-bold text-emerald-200">
+              <div className="flex items-center gap-1.5 rounded-lg border border-safe/40 bg-safe-container px-2.5 py-1 text-[11px]">
+                <User className="h-3.5 w-3.5 text-safe" />
+                <span className="max-w-[120px] truncate font-bold text-on-safe-container">
                   {session.user.email}
                 </span>
                 <button
                   onClick={() => void handleSignOut()}
                   title="Sign out"
-                  className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+                  className="rounded p-0.5 text-on-safe-container hover:bg-safe/20"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                 </button>
@@ -414,28 +461,35 @@ export default function App() {
             ) : (
               <button
                 onClick={() => setShowAuthModal(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-indigo-500/50 bg-indigo-600/20 px-3 py-1.5 text-xs font-bold text-indigo-200 hover:bg-indigo-600/35"
+                className="flex items-center gap-1 rounded-lg border border-primary/40 bg-primary-container px-2.5 py-1 text-xs font-bold text-on-primary-container hover:opacity-90"
               >
                 <LogIn className="h-3.5 w-3.5" />
-                {guestMode ? 'Sign In' : 'Login / Sign Up'}
+                {guestMode ? 'Sign In' : 'Login'}
               </button>
             )}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1600px] px-4 py-5">
+      <main className="mx-auto max-w-[1680px] px-4 py-4">
         {error && (
-          <div className="mb-4 rounded-xl border border-red-500/60 bg-red-950/50 px-4 py-3 text-sm font-semibold text-red-200">
+          <div className="mb-3 rounded-xl border border-danger bg-danger-container px-4 py-2.5 text-sm font-semibold text-on-danger-container">
             Error: {error}
           </div>
         )}
 
         {!state ? (
-          <div className="flex h-[60vh] flex-col items-center justify-center gap-3 text-slate-400">
-            <Sprout className="h-10 w-10 animate-pulse text-emerald-500" />
-            <div className="text-lg font-bold text-white">Starting FreshRoute Engine...</div>
-            <div className="text-xs">Connecting to FastAPI backend on port 8000</div>
+          <div className="flex h-[60vh] flex-col items-center justify-center gap-3 text-ink-muted">
+            <svg width="64" height="44" viewBox="0 0 34 24" fill="none" className="anim-bounce">
+              <rect x="2" y="4" width="20" height="14" rx="3" fill="#12499C" />
+              <rect x="4" y="6" width="16" height="4" rx="1" fill="#F2A900" />
+              <path d="M22 8H28L32 13V18H22V8Z" fill="#14663A" />
+              <rect x="24" y="10" width="5" height="4" rx="1" fill="#E5EFF7" />
+              <circle cx="8" cy="19" r="3" fill="#10202B" />
+              <circle cx="26" cy="19" r="3" fill="#10202B" />
+            </svg>
+            <div className="font-headline text-xl font-bold text-ink">Starting FreshRoute Indore...</div>
+            <div className="text-xs text-ink-muted">Connecting to FastAPI backend &amp; shelf-life engine</div>
           </div>
         ) : tab === 'tower' ? (
           <ControlTower
@@ -504,24 +558,24 @@ export default function App() {
         />
       )}
 
-      {/* Confirmation Dialog before Reset Demo */}
+      {/* Light Confirmation Dialog before Reset Demo */}
       {confirmReset && (
-        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
-            <h3 className="text-lg font-extrabold text-white">Confirm Demo Reset?</h3>
-            <p className="mt-2 text-sm text-slate-300">
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-outline-soft bg-surface-lowest p-5 shadow-2xl">
+            <h3 className="font-headline text-lg font-bold text-ink">Confirm Demo Reset?</h3>
+            <p className="mt-2 text-sm text-ink-muted">
               This will restore Seed 42 (18 batches, 4 trucks, clock 06:00) and clear uncommitted events &amp; proposals.
             </p>
             <div className="mt-4 flex justify-end gap-2">
               <button
                 onClick={() => setConfirmReset(false)}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                className="rounded-lg border border-outline-soft bg-surface-low px-4 py-2 text-xs font-bold text-ink hover:bg-surface-mid"
               >
                 Cancel
               </button>
               <button
                 onClick={() => void handleReset()}
-                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-red-500"
+                className="rounded-lg bg-danger px-4 py-2 text-xs font-extrabold text-on-danger hover:opacity-95"
               >
                 Confirm Reset
               </button>
