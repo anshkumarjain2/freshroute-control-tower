@@ -82,10 +82,14 @@ def test_nothing_applies_without_approval_and_stub_crew_runs():
         assert data2["state"]["proposed_plan"]["version"] == 2
         assert data2["state"]["proposed_plan"]["approval_status"] == "proposed"
 
-        # Verify Agent Room logged all 5 agents
+        # Verify Agent Room logged all 3 agents + shared memory
         run_info = client.get(f"/api/agent/runs/{data2['agent_run_id']}").json()
         agent_names = {s["agent_name"] for s in run_info["steps"]}
-        assert {"Risk Analyst", "Logistics Planner", "Rescue Broker", "Safety Auditor", "Communicator"}.issubset(agent_names)
+        assert {
+            "Orchestrator",
+            "Inventory & Cold-Chain Manager",
+            "Fleet & Route Manager",
+        }.issubset(agent_names)
 
         # Demo Step 3: "Why did you suggest that change?"
         c3 = client.post("/api/agent/command", json={"text": "Why did you suggest that change?", "stub_llm": True, "run_async": False})
@@ -104,3 +108,38 @@ def test_nothing_applies_without_approval_and_stub_crew_runs():
         assert c5.status_code == 200
         assert c5.json()["tool_name"] == "get_comparison"
         assert c5.json()["open_screen"] == "compare"
+
+
+def test_inventory_edit_and_trip_reassignment_commands():
+    with TestClient(app) as client:
+        r = client.post("/api/reset", json={"seed": 42, "weather_mode": "may_heatwave"})
+        assert r.status_code == 200
+        initial_count = len(r.json()["state"]["batches"])
+
+        # Add inventory batch
+        add_res = client.post(
+            "/api/agent/command",
+            json={"text": "Add 300 kg spinach at Hatod", "stub_llm": True, "run_async": False},
+        )
+        assert add_res.status_code == 200
+        assert add_res.json()["tool_name"] == "add_inventory_batch"
+        assert len(add_res.json()["state"]["batches"]) == initial_count + 1
+        new_code = add_res.json()["state"]["batches"][-1]["code"]
+
+        # Reassign trip for the new batch
+        trip_res = client.post(
+            "/api/agent/command",
+            json={"text": f"Move {new_code} to TRK-2 trip 2", "stub_llm": True, "run_async": False},
+        )
+        assert trip_res.status_code == 200
+        assert trip_res.json()["tool_name"] == "reassign_batch_trip"
+        assert trip_res.json()["state"]["proposed_plan"] is not None
+
+        # Remove inventory batch
+        rem_res = client.post(
+            "/api/agent/command",
+            json={"text": f"Remove {new_code}", "stub_llm": True, "run_async": False},
+        )
+        assert rem_res.status_code == 200
+        assert rem_res.json()["tool_name"] == "remove_inventory_batch"
+        assert len(rem_res.json()["state"]["batches"]) == initial_count

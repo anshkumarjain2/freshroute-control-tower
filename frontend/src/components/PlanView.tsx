@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
-import { Info, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowRight, Check, Copy, Download, ExternalLink, Info, MapPin, MessageSquare, Package, Send, Truck, X } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { fmtClock, fmtINR } from '../api';
-import type { CropParamItem, PlanData, PlanViewResponse } from '../types';
+import { api, fmtClock, fmtINR } from '../api';
+import type { BatchOutcomeItem, CropParamItem, PlanData, PlanStopItem, PlanViewResponse } from '../types';
+import { buildDriverDispatchMessage, buildDriverSmsUrl, getDriverPhone, getDriverViewUrl } from '../utils/driverDispatch';
+import { TruckRouteMap } from './TruckRouteMap';
 
 interface PlanViewProps {
   planView: PlanViewResponse | null;
@@ -14,10 +16,21 @@ interface PlanViewProps {
 const VEH_ORDER = ['TRK-1', 'TRK-2', 'TRK-3', 'TRK-4'];
 const TRIP_COLORS = ['#12499C', '#14663A', '#F2A900', '#B3261E'];
 
-function TimelineBlock({ plan, title }: { plan: PlanData; title: string }) {
+function TimelineBlock({
+  plan,
+  title,
+  selectedTruck,
+}: {
+  plan: PlanData;
+  title: string;
+  selectedTruck: string;
+}) {
   const maxFinish = Math.max(360, ...plan.vehicle_trip_loads.map((t) => t.finish_min));
   const step = maxFinish / 6;
   const ticks = Array.from({ length: 7 }, (_, i) => Math.round(i * step));
+  const visibleVehicles = selectedTruck === 'ALL'
+    ? Array.from(new Set([...VEH_ORDER, ...plan.vehicle_trip_loads.map((t) => t.vehicle_code)]))
+    : [selectedTruck];
 
   return (
     <div className="rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm">
@@ -41,7 +54,7 @@ function TimelineBlock({ plan, title }: { plan: PlanData; title: string }) {
       </div>
 
       <div className="space-y-2.5">
-        {VEH_ORDER.map((vCode) => {
+        {visibleVehicles.map((vCode) => {
           const trips = plan.vehicle_trip_loads.filter((t) => t.vehicle_code === vCode);
           return (
             <div key={vCode} className="flex items-center gap-3">
@@ -85,16 +98,351 @@ function TimelineBlock({ plan, title }: { plan: PlanData; title: string }) {
   );
 }
 
+function actionMeta(action: string): { label: string; badgeClass: string; nodeColor: string } {
+  const a = action.toLowerCase();
+  if (a.includes('pickup')) {
+    return { label: 'Pickup', badgeClass: 'bg-primary-container text-on-primary-container border-primary/30', nodeColor: '#12499C' };
+  }
+  if (a.includes('cold')) {
+    return { label: 'Cold Store', badgeClass: 'bg-primary text-white border-primary', nodeColor: '#0E7490' };
+  }
+  if (a.includes('secondary')) {
+    return { label: 'Secondary Buyer', badgeClass: 'bg-warning-container text-on-warning-container border-warning', nodeColor: '#D97706' };
+  }
+  if (a.includes('deliver') || a.includes('mandi')) {
+    return { label: 'Deliver Mandi', badgeClass: 'bg-safe-container text-on-safe-container border-safe/40', nodeColor: '#14663A' };
+  }
+  return { label: action.replace(/_/g, ' '), badgeClass: 'bg-surface-mid text-ink-muted border-outline-soft', nodeColor: '#51606D' };
+}
+
+function TruckRoutePicture({
+  plan,
+  selectedTruck,
+}: {
+  plan: PlanData;
+  selectedTruck: string;
+}) {
+  const [driverPhones, setDriverPhones] = useState<Record<string, string>>({});
+  const [copiedTruck, setCopiedTruck] = useState<string | null>(null);
+  const [tgStatus, setTgStatus] = useState<Record<string, string>>({});
+
+  const sendTelegram = async (vCode: string) => {
+    setTgStatus((prev) => ({ ...prev, [vCode]: 'Sending...' }));
+    try {
+      await api.dispatchTelegram(vCode);
+      setTgStatus((prev) => ({ ...prev, [vCode]: 'Sent!' }));
+      window.setTimeout(() => {
+        setTgStatus((prev) => {
+          const nxt = { ...prev };
+          delete nxt[vCode];
+          return nxt;
+        });
+      }, 2500);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Failed';
+      setTgStatus((prev) => ({ ...prev, [vCode]: msg.includes('TELEGRAM_BOT_TOKEN') ? 'Set Token' : 'Error' }));
+    }
+  };
+  const outcomeByBatch = useMemo(() => {
+    const m = new Map<string, BatchOutcomeItem>();
+    for (const o of plan.outcomes) m.set(o.batch_code, o);
+    return m;
+  }, [plan.outcomes]);
+
+  const truckCodes = useMemo(() => {
+    const all = Array.from(
+      new Set([
+        ...plan.vehicle_trip_loads.map((t) => t.vehicle_code),
+        ...plan.stops.map((s) => s.vehicle_code),
+      ])
+    ).sort();
+    return selectedTruck === 'ALL' ? all : all.filter((c) => c === selectedTruck);
+  }, [plan.vehicle_trip_loads, plan.stops, selectedTruck]);
+
+  if (truckCodes.length === 0) {
+    return (
+      <div className="rounded-xl border border-outline-soft bg-surface-lowest p-4 text-center text-xs text-ink-muted">
+        No routes or stops recorded for {selectedTruck}.
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {truckCodes.map((vCode) => {
+        const trips = plan.vehicle_trip_loads
+          .filter((t) => t.vehicle_code === vCode)
+          .sort((a, b) => a.trip_index - b.trip_index);
+        const vStops = plan.stops
+          .filter((s) => s.vehicle_code === vCode)
+          .sort((a, b) => a.trip_index - b.trip_index || a.stop_seq - b.stop_seq);
+        const vOutcomes = plan.outcomes.filter((o) => o.vehicle_code === vCode);
+
+        const tripIndices = Array.from(
+          new Set([...trips.map((t) => t.trip_index), ...vStops.map((s) => s.trip_index)])
+        ).sort((a, b) => a - b);
+
+        const vName = trips[0]?.vehicle_name || vStops[0]?.vehicle_name || vCode;
+        const vType = trips[0]?.vehicle_type === 'refrigerated' ? 'Refrigerated (Reefer)' : 'Open / Ambient';
+        const totalDist = trips.reduce((acc, t) => acc + t.distance_km, 0);
+        const totalLoad = trips.reduce((acc, t) => acc + t.load_kg, 0);
+        const totalLoss = vOutcomes.reduce((acc, o) => acc + o.loss_inr, 0);
+        const driverPhone = driverPhones[vCode] ?? getDriverPhone(vCode);
+
+        return (
+          <div key={vCode} className="rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm">
+            {/* Truck Summary Header */}
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-outline-soft/70 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary-container text-primary">
+                  <Truck className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-headline text-base font-bold text-ink">
+                    {vCode} · {vName}
+                  </h3>
+                  <p className="text-xs text-ink-muted">
+                    {vType} · {tripIndices.length} trip(s) · {vStops.length} stops · {totalDist.toFixed(1)} km · {totalLoad.toFixed(0)} kg total · Expected loss {fmtINR(totalLoss)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                <input
+                  type="tel"
+                  value={driverPhone}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDriverPhones((prev) => ({ ...prev, [vCode]: val }));
+                    try {
+                      localStorage.setItem(`freshroute_driver_phone_${vCode}`, val);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  title="Driver WhatsApp phone (with country code, e.g. 919826011001)"
+                  aria-label={`${vCode} driver phone`}
+                  className="h-7 w-28 rounded-lg border border-outline-soft bg-surface-low px-2 font-mono text-[11px] font-semibold text-ink focus:border-primary focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => void sendTelegram(vCode)}
+                  title="Send route & PDF directly to driver's Telegram"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#0088cc] px-2.5 py-1 text-xs font-extrabold text-white hover:opacity-95"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {tgStatus[vCode] || 'Telegram'}
+                </button>
+                <a
+                  href={buildDriverSmsUrl(plan, vCode, driverPhone)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-outline-soft bg-surface-low px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-mid"
+                >
+                  <MessageSquare className="h-3.5 w-3.5 text-primary" />
+                  SMS
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(buildDriverDispatchMessage(plan, vCode));
+                    setCopiedTruck(vCode);
+                    window.setTimeout(() => setCopiedTruck(null), 2000);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-outline-soft bg-surface-low px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-mid"
+                >
+                  {copiedTruck === vCode ? <Check className="h-3.5 w-3.5 text-safe" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedTruck === vCode ? 'Copied' : 'Copy'}
+                </button>
+                <a
+                  href={getDriverViewUrl(vCode)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary-container/40 px-2.5 py-1 text-xs font-bold text-primary hover:bg-primary-container"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Driver View
+                </a>
+                <a
+                  href={`/api/plan/driver-pdf?vehicle_code=${encodeURIComponent(vCode)}`}
+                  download={`FreshRoute_${vCode}_Trip_Sheet.pdf`}
+                  className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-xs font-extrabold text-on-primary hover:opacity-95"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  PDF
+                </a>
+                {vOutcomes.map((o) => (
+                  <span
+                    key={o.batch_code}
+                    className="inline-flex items-center gap-1 rounded-full border border-outline-soft bg-surface-low px-2.5 py-0.5 text-ink"
+                  >
+                    <Package className="h-3 w-3 text-primary" />
+                    {o.batch_code} {o.crop_name} ({o.weight_kg.toFixed(0)} kg → {o.destination_name.replace(', Indore', '')})
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+              {/* Visual Route Map */}
+              <div className="rounded-xl border border-outline-soft bg-surface-low p-3 xl:col-span-4">
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-ink-muted">
+                  <span className="inline-flex items-center gap-1 text-ink">
+                    <MapPin className="h-3.5 w-3.5 text-primary" />
+                    Route Map ({vCode})
+                  </span>
+                  <span>Indore Live Corridor</span>
+                </div>
+                <TruckRouteMap
+                  vehicleCode={vCode}
+                  stops={vStops}
+                  tripIndices={tripIndices}
+                  outcomeByBatch={outcomeByBatch}
+                />
+                <div className="mt-2 flex flex-wrap gap-2 text-[10px] font-semibold text-ink-muted">
+                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#12499C]" /> Pickup</span>
+                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#14663A]" /> Mandi</span>
+                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#0E7490]" /> Cold Store</span>
+                  <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#D97706]" /> Secondary</span>
+                </div>
+              </div>
+
+              {/* Step-by-step Visual Flow Cards per Trip */}
+              <div className="space-y-3 xl:col-span-8">
+                {tripIndices.map((tIdx) => {
+                  const tripMeta = trips.find((t) => t.trip_index === tIdx);
+                  const tStops = vStops.filter((s) => s.trip_index === tIdx);
+                  return (
+                    <div key={tIdx} className="rounded-xl border border-outline-soft bg-surface-low p-3">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-headline font-bold text-ink">
+                          Trip {tIdx + 1}
+                          {tripMeta ? ` · ${fmtClock(tripMeta.depart_min)} → ${fmtClock(tripMeta.finish_min)}` : ''}
+                        </span>
+                        {tripMeta && (
+                          <span className="tabular-nums font-semibold text-ink-muted">
+                            Load {tripMeta.load_kg.toFixed(0)}/{tripMeta.capacity_kg.toFixed(0)} kg ({Math.round(tripMeta.utilization_pct)}%) · {tripMeta.distance_km.toFixed(1)} km · Goods: {tripMeta.batches.join(', ') || '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-stretch gap-2">
+                        {tStops.map((s: PlanStopItem, idx: number) => {
+                          const nextStop = tStops[idx + 1];
+                          const meta = actionMeta(s.action);
+                          const outcome = s.batch_code ? outcomeByBatch.get(s.batch_code) : undefined;
+                          return (
+                            <React.Fragment key={s.id}>
+                              <div className="min-w-[195px] flex-1 rounded-lg border border-outline-soft bg-surface-lowest p-2.5 text-[11px] shadow-xs">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className={`rounded border px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${meta.badgeClass}`}>
+                                    #{s.stop_seq} · {meta.label}
+                                  </span>
+                                  <span className="tabular-nums font-mono font-bold text-ink">
+                                    {fmtClock(s.eta_min)}
+                                  </span>
+                                </div>
+
+                                <div className="mt-1.5 font-bold text-ink">
+                                  {s.location_name.replace(', Indore', '')}
+                                </div>
+
+                                {s.batch_code ? (
+                                  <div className="mt-1 rounded bg-surface-low px-2 py-1 text-[10px]">
+                                    <div className="font-bold text-primary">
+                                      {s.batch_code} · {s.crop_name || outcome?.crop_name || 'Produce'}
+                                      {outcome ? ` (${outcome.weight_kg.toFixed(0)} kg · ${fmtINR(outcome.gross_value_inr)})` : ''}
+                                    </div>
+                                    {outcome && (
+                                      <div className="text-ink-muted">
+                                        Deliver to: <strong className="text-ink">{outcome.destination_name.replace(', Indore', '')}</strong>
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="mt-1 text-[10px] text-ink-muted">No batch cargo at this stop</div>
+                                )}
+
+                                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-ink-muted">
+                                  <span>Load after: <strong className="text-ink">{s.load_after_kg.toFixed(0)} kg</strong></span>
+                                  {s.predicted_remaining_pct != null && (
+                                    <span>Life: <strong className="text-ink">{s.predicted_remaining_pct.toFixed(0)}%</strong></span>
+                                  )}
+                                  {s.loss_inr != null && s.loss_inr > 0 && (
+                                    <span className="font-bold text-danger">Loss {fmtINR(s.loss_inr)}</span>
+                                  )}
+                                </div>
+
+                                <div className="mt-1 border-t border-outline-soft/60 pt-1 text-[10px] text-ink-muted">
+                                  Next: <strong className="text-ink">{nextStop ? nextStop.location_name.replace(', Indore', '') : 'Trip Complete'}</strong>
+                                </div>
+                              </div>
+
+                              {nextStop && (
+                                <div className="hidden items-center text-primary sm:flex">
+                                  <ArrowRight className="h-4 w-4" />
+                                </div>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePlan, onRejectPlan }) => {
   const [showBaseline, setShowBaseline] = useState(false);
   const [showCropModal, setShowCropModal] = useState(false);
+  const [selectedTruck, setSelectedTruck] = useState<string>('ALL');
+  const [tgStatus, setTgStatus] = useState<Record<string, string>>({});
+
+  const sendTelegram = async (vCode: string) => {
+    setTgStatus((prev) => ({ ...prev, [vCode]: 'Sending...' }));
+    try {
+      await api.dispatchTelegram(vCode);
+      setTgStatus((prev) => ({ ...prev, [vCode]: 'Sent!' }));
+      window.setTimeout(() => {
+        setTgStatus((prev) => {
+          const nxt = { ...prev };
+          delete nxt[vCode];
+          return nxt;
+        });
+      }, 2500);
+    } catch {
+      setTgStatus((prev) => ({ ...prev, [vCode]: 'Error' }));
+    }
+  };
 
   if (!planView?.current) {
     return <div className="py-12 text-center text-ink-muted">Loading plan schedule...</div>;
   }
 
   const activePlan = showBaseline && planView.baseline ? planView.baseline : (planView.proposed || planView.current);
-  const loadData = [...activePlan.vehicle_trip_loads]
+  const availableTrucks = Array.from(
+    new Set([
+      ...VEH_ORDER.filter((v) => activePlan.vehicle_trip_loads.some((t) => t.vehicle_code === v) || activePlan.stops.some((s) => s.vehicle_code === v)),
+      ...activePlan.vehicle_trip_loads.map((t) => t.vehicle_code),
+      ...activePlan.stops.map((s) => s.vehicle_code),
+    ])
+  ).sort();
+
+  const filteredTrips = selectedTruck === 'ALL'
+    ? activePlan.vehicle_trip_loads
+    : activePlan.vehicle_trip_loads.filter((t) => t.vehicle_code === selectedTruck);
+  const filteredOutcomes = selectedTruck === 'ALL'
+    ? activePlan.outcomes
+    : activePlan.outcomes.filter((o) => o.vehicle_code === selectedTruck);
+  const filteredStops = selectedTruck === 'ALL'
+    ? activePlan.stops
+    : activePlan.stops.filter((s) => s.vehicle_code === selectedTruck);
+
+  const loadData = [...filteredTrips]
     .sort((a, b) => a.depart_min - b.depart_min || a.vehicle_code.localeCompare(b.vehicle_code))
     .map((t) => ({
       label: `${t.vehicle_code} T${t.trip_index + 1}`,
@@ -144,6 +492,91 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
         </div>
       </div>
 
+      {/* Truck Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-outline-soft bg-surface-lowest px-4 py-2.5 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold text-ink">
+            <Truck className="h-4 w-4 text-primary" />
+            Filter by Truck:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedTruck('ALL')}
+            className={`rounded-full border px-3 py-1 text-xs font-bold transition ${
+              selectedTruck === 'ALL'
+                ? 'border-primary bg-primary text-on-primary'
+                : 'border-outline-soft bg-surface-low text-ink-muted hover:text-ink'
+            }`}
+          >
+            All Trucks ({availableTrucks.length})
+          </button>
+          {availableTrucks.map((vCode) => (
+            <button
+              key={vCode}
+              type="button"
+              onClick={() => setSelectedTruck(vCode)}
+              className={`rounded-full border px-3 py-1 text-xs font-bold transition ${
+                selectedTruck === vCode
+                  ? 'border-primary bg-primary text-on-primary'
+                  : 'border-outline-soft bg-surface-low text-ink-muted hover:text-ink'
+              }`}
+            >
+              {vCode}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-semibold text-ink-muted">
+            Showing {filteredTrips.length} trip(s) · {filteredStops.length} stop(s) · {filteredOutcomes.length} batch(es)
+          </span>
+          {selectedTruck !== 'ALL' && (
+            <>
+              <button
+                type="button"
+                onClick={() => void sendTelegram(selectedTruck)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0088cc] px-2.5 py-1 text-xs font-extrabold text-white hover:opacity-95"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {tgStatus[selectedTruck] || `Telegram ${selectedTruck}`}
+              </button>
+              <a
+                href={buildDriverSmsUrl(activePlan, selectedTruck, getDriverPhone(selectedTruck))}
+                className="inline-flex items-center gap-1 rounded-lg border border-outline-soft bg-surface-low px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-mid"
+              >
+                <MessageSquare className="h-3.5 w-3.5 text-primary" />
+                SMS
+              </a>
+              <a
+                href={getDriverViewUrl(selectedTruck)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary-container/40 px-2.5 py-1 text-xs font-bold text-primary hover:bg-primary-container"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Driver View
+              </a>
+            </>
+          )}
+          <a
+            href={`/api/plan/driver-pdf${selectedTruck !== 'ALL' ? `?vehicle_code=${encodeURIComponent(selectedTruck)}` : ''}`}
+            download={
+              selectedTruck !== 'ALL'
+                ? `FreshRoute_${selectedTruck}_Trip_Sheet.pdf`
+                : 'FreshRoute_All_Trucks_Trip_Sheet.pdf'
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1 text-xs font-extrabold text-on-primary hover:opacity-95"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download Driver PDF
+          </a>
+        </div>
+      </div>
+
+      {/* Visual Complete Route Picture (shown only for the selected truck) */}
+      {selectedTruck !== 'ALL' && (
+        <TruckRoutePicture plan={activePlan} selectedTruck={selectedTruck} />
+      )}
+
       {/* Timelines */}
       {planView.proposed && (
         <div className="space-y-2">
@@ -164,15 +597,16 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
               )}
             </div>
           </div>
-          <TimelineBlock plan={planView.proposed} title={`Proposed Schedule — Awaiting Approval (v${planView.proposed.version})`} />
+          <TimelineBlock plan={planView.proposed} title={`Proposed Schedule — Awaiting Approval (v${planView.proposed.version})`} selectedTruck={selectedTruck} />
         </div>
       )}
       <TimelineBlock
         plan={planView.current}
         title={planView.has_replanned ? `Active Schedule — Applied (v${planView.current.version})` : 'Vehicle Trip Schedule (v1)'}
+        selectedTruck={selectedTruck}
       />
       {planView.has_replanned && planView.baseline && (
-        <TimelineBlock plan={planView.baseline} title={`Baseline Schedule — Before Disruption (v${planView.baseline.version})`} />
+        <TimelineBlock plan={planView.baseline} title={`Baseline Schedule — Before Disruption (v${planView.baseline.version})`} selectedTruck={selectedTruck} />
       )}
 
       {/* Load vs Capacity + Storage & Rescue Assignments */}
@@ -274,7 +708,7 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-soft/60 text-ink">
-              {activePlan.outcomes.map((o) => {
+              {filteredOutcomes.map((o) => {
                 const saved = o.saved_inr ?? 0;
                 const neg = saved < -0.5;
                 const pos = saved > 0.5;
@@ -323,7 +757,7 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-soft/60 text-ink">
-              {activePlan.stops.map((s) => (
+              {filteredStops.map((s) => (
                 <tr key={s.id} className="hover:bg-surface-low">
                   <td className="tabular-nums px-2 py-2 text-ink-muted">{s.stop_seq}</td>
                   <td className="px-2 py-2 font-bold">{s.vehicle_code} T{s.trip_index + 1}</td>

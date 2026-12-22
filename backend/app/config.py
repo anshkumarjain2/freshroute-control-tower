@@ -4,9 +4,14 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv()
+_BACKEND_ENV = Path(__file__).resolve().parents[1] / ".env"
+if _BACKEND_ENV.exists():
+    load_dotenv(_BACKEND_ENV)
+else:
+    load_dotenv()
 
 # Enforce CrewAI privacy / zero-telemetry defaults BEFORE any crewai import
 os.environ.setdefault("CREWAI_TRACING_ENABLED", "false")
@@ -39,15 +44,22 @@ class Settings:
     supabase_url: str = os.getenv("SUPABASE_URL", "")
     supabase_publishable_key: str = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
 
-    # LLM & CrewAI config (Gemini 3.6 Flash default; keys strictly on backend)
-    llm_model: str = os.getenv("FRESHROUTE_LLM_MODEL", "gemini/gemini-3.6-flash")
+    # LLM & CrewAI config (Gemini 3 Flash default; keys strictly on backend)
+    llm_model: str = os.getenv("FRESHROUTE_LLM_MODEL", "gemini/gemini-3-flash-preview")
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")
+    gemini_4_api_key: str = os.getenv("GEMINI_4_API_KEY", "")
+    gemini_4_model: str = os.getenv("GEMINI_4_MODEL", "gemini-4-hydrogen")
     agent_crew_timeout_seconds: int = int(os.getenv("AGENT_CREW_TIMEOUT_SECONDS", "60"))
 
     # Local offline voice fallback (faster-whisper)
     whisper_model_size: str = os.getenv("WHISPER_MODEL_SIZE", "base")
     whisper_device: str = os.getenv("WHISPER_DEVICE", "cpu")
     whisper_compute_type: str = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
+
+    # Telegram Bot API driver dispatch
+    telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    telegram_default_chat_id: str = os.getenv("TELEGRAM_DEFAULT_CHAT_ID", "")
+    telegram_driver_chats_json: str = os.getenv("TELEGRAM_DRIVER_CHATS", "{}")
 
     # Server
     api_host: str = os.getenv("API_HOST", "127.0.0.1")

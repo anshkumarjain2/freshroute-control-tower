@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.guardrails import audit_plan_in_code
 from app.benchmark import run_benchmark
-from app.models import Batch, Crop, Location, Plan, Vehicle
+from app.models import Batch, Crop, Location, Plan, PlanStop, TemperatureReading, Vehicle
 from app.simulation import sim_manager
 
 
@@ -336,6 +336,225 @@ def tool_reset_demo(db: Session, seed: int = 42, weather_mode: str = "may_heatwa
     return {"reset": info, "state": sim_manager.get_state(db)}
 
 
+def _next_batch_code(db: Session) -> str:
+    existing_nums = []
+    for (code,) in db.query(Batch.code).all():
+        if code and code.startswith("B-") and code[2:].isdigit():
+            existing_nums.append(int(code[2:]))
+    nxt = max(existing_nums, default=0) + 1
+    return f"B-{nxt:02d}"
+
+
+def tool_add_inventory_batch(
+    db: Session,
+    crop_code: str,
+    origin_code: str = "farm_hatod",
+    weight_kg: float = 250.0,
+    batch_code: str | None = None,
+    harvest_age_hours: float = 0.5,
+) -> dict:
+    """Add a new produce batch to inventory (or add kg to an existing batch) and propose a refreshed plan."""
+    crop = db.query(Crop).filter(Crop.code == crop_code).first()
+    origin = db.query(Location).filter(Location.code == origin_code).first()
+    if not crop:
+        return {"error": f"Unknown crop '{crop_code}'."}
+    if not origin:
+        origin = db.query(Location).filter(Location.location_type == "farm").first()
+    if not origin:
+        return {"error": "No farm origin location found."}
+
+    code = batch_code or _next_batch_code(db)
+    existing = db.query(Batch).filter(Batch.code == code).first()
+    if existing:
+        existing.weight_kg = round(existing.weight_kg + max(1.0, weight_kg), 1)
+        db.commit()
+        plan_res = tool_propose_replan(db, reason=f"Inventory updated: +{weight_kg:.0f} kg on {code}")
+        return {
+            "inventory_action": "updated",
+            "batch_code": code,
+            "crop_name": existing.crop.name,
+            "weight_kg": existing.weight_kg,
+            "origin_name": existing.origin.name,
+            "proposed_plan_id": plan_res.get("proposed_plan_id"),
+            "proposed_loss_inr": plan_res.get("proposed_loss_inr"),
+        }
+
+    b = Batch(
+        code=code,
+        scenario_seed=sim_manager.seed,
+        weather_mode=sim_manager.weather_mode,
+        crop_id=crop.id,
+        origin_location_id=origin.id,
+        harvest_time_min=int(sim_manager.sim_time_min - harvest_age_hours * 60),
+        weight_kg=round(max(1.0, weight_kg), 1),
+        initial_temp_c=30.0,
+        initial_life_used=0.05,
+        current_life_used=0.05,
+        current_temp_c=30.0,
+        status="waiting",
+        is_high_risk=crop.is_high_risk_default,
+    )
+    db.add(b)
+    db.commit()
+    plan_res = tool_propose_replan(db, reason=f"Inventory added: {code} ({weight_kg:.0f} kg {crop.name})")
+    return {
+        "inventory_action": "added",
+        "batch_code": code,
+        "crop_name": crop.name,
+        "weight_kg": b.weight_kg,
+        "origin_name": origin.name,
+        "proposed_plan_id": plan_res.get("proposed_plan_id"),
+        "proposed_loss_inr": plan_res.get("proposed_loss_inr"),
+    }
+
+
+def tool_update_inventory_batch(
+    db: Session,
+    batch_code: str,
+    weight_kg: float | None = None,
+    delta_kg: float | None = None,
+) -> dict:
+    """Adjust or set the weight (kg) of an existing inventory batch and propose a refreshed plan."""
+    batch = db.query(Batch).filter(Batch.code == batch_code.upper()).first()
+    if not batch:
+        return {"error": f"Batch {batch_code} not found in inventory."}
+    old_w = batch.weight_kg
+    if weight_kg is not None:
+        new_w = round(max(0.0, float(weight_kg)), 1)
+    elif delta_kg is not None:
+        new_w = round(max(0.0, old_w + float(delta_kg)), 1)
+    else:
+        return {"error": "Provide either weight_kg or delta_kg to update inventory."}
+
+    if new_w <= 0.0:
+        return tool_remove_inventory_batch(db, batch.code)
+
+    batch.weight_kg = new_w
+    db.commit()
+    plan_res = tool_propose_replan(db, reason=f"Inventory edited: {batch.code} {old_w:.0f} -> {new_w:.0f} kg")
+    return {
+        "inventory_action": "updated",
+        "batch_code": batch.code,
+        "crop_name": batch.crop.name,
+        "old_weight_kg": old_w,
+        "weight_kg": new_w,
+        "proposed_plan_id": plan_res.get("proposed_plan_id"),
+        "proposed_loss_inr": plan_res.get("proposed_loss_inr"),
+    }
+
+
+def tool_remove_inventory_batch(db: Session, batch_code: str) -> dict:
+    """Remove a batch from inventory and propose a refreshed delivery plan."""
+    batch = db.query(Batch).filter(Batch.code == batch_code.upper()).first()
+    if not batch:
+        return {"error": f"Batch {batch_code} not found in inventory."}
+    crop_name = batch.crop.name if batch.crop else "Produce"
+    removed_kg = batch.weight_kg
+    code = batch.code
+
+    db.query(PlanStop).filter(PlanStop.batch_id == batch.id).update({"batch_id": None})
+    db.query(TemperatureReading).filter(TemperatureReading.batch_id == batch.id).delete()
+    db.delete(batch)
+    db.commit()
+
+    plan_res = tool_propose_replan(db, reason=f"Inventory removed: {code} ({removed_kg:.0f} kg {crop_name})")
+    return {
+        "inventory_action": "removed",
+        "batch_code": code,
+        "crop_name": crop_name,
+        "weight_kg": removed_kg,
+        "proposed_plan_id": plan_res.get("proposed_plan_id"),
+        "proposed_loss_inr": plan_res.get("proposed_loss_inr"),
+    }
+
+
+def tool_reassign_batch_trip(
+    db: Session,
+    batch_code: str,
+    vehicle_code: str,
+    trip_index: int = 0,
+    destination_code: str | None = None,
+) -> dict:
+    """Assign a batch to a specific truck & trip (and optional destination) and propose an updated plan."""
+    batch = db.query(Batch).filter(Batch.code == batch_code.upper()).first()
+    veh = db.query(Vehicle).filter(Vehicle.code == vehicle_code.upper()).first()
+    if not batch:
+        return {"error": f"Batch {batch_code} not found."}
+    if not veh:
+        return {"error": f"Truck {vehicle_code} not found."}
+
+    dest = None
+    if destination_code:
+        dest = db.query(Location).filter(Location.code == destination_code).first()
+        if not dest:
+            return {"error": f"Destination '{destination_code}' not found."}
+    else:
+        dest = (
+            db.query(Location).filter(Location.id == batch.assigned_destination_id).first()
+            if batch.assigned_destination_id
+            else db.query(Location).filter(Location.code == "mandi_choithram").first()
+        )
+
+    batch.assigned_vehicle_id = veh.id
+    if dest:
+        batch.assigned_destination_id = dest.id
+    db.commit()
+
+    plan_res = tool_propose_replan(
+        db,
+        reason=f"Dispatcher trip edit: {batch.code} assigned to {veh.code} Trip {trip_index + 1}"
+        + (f" -> {dest.name}" if dest else ""),
+    )
+    prop_id = plan_res.get("proposed_plan_id")
+    if prop_id:
+        b_stops = db.query(PlanStop).filter(PlanStop.plan_id == prop_id, PlanStop.batch_id == batch.id).all()
+        for st in b_stops:
+            st.vehicle_id = veh.id
+            st.trip_index = max(0, min(veh.max_trips - 1, int(trip_index)))
+            if dest and "dropoff" in st.action:
+                st.location_id = dest.id
+        db.commit()
+
+    return {
+        "trip_action": "reassigned",
+        "batch_code": batch.code,
+        "vehicle_code": veh.code,
+        "trip_index": int(trip_index),
+        "destination_name": dest.name if dest else "Choithram Mandi, Indore",
+        "proposed_plan_id": prop_id,
+        "proposed_loss_inr": plan_res.get("proposed_loss_inr"),
+    }
+
+
+def tool_update_truck_trips(
+    db: Session,
+    vehicle_code: str,
+    max_trips: int | None = None,
+    capacity_kg: float | None = None,
+) -> dict:
+    """Update a truck's trip allowance or capacity and propose a refreshed plan."""
+    veh = db.query(Vehicle).filter(Vehicle.code == vehicle_code.upper()).first()
+    if not veh:
+        return {"error": f"Truck {vehicle_code} not found."}
+    if max_trips is not None:
+        veh.max_trips = max(1, min(4, int(max_trips)))
+    if capacity_kg is not None:
+        veh.capacity_kg = max(200.0, float(capacity_kg))
+    db.commit()
+    plan_res = tool_propose_replan(
+        db,
+        reason=f"Truck {veh.code} updated (max_trips={veh.max_trips}, capacity={veh.capacity_kg:.0f} kg)",
+    )
+    return {
+        "trip_action": "truck_updated",
+        "vehicle_code": veh.code,
+        "max_trips": veh.max_trips,
+        "capacity_kg": veh.capacity_kg,
+        "proposed_plan_id": plan_res.get("proposed_plan_id"),
+        "proposed_loss_inr": plan_res.get("proposed_loss_inr"),
+    }
+
+
 def execute_direct_tool(db: Session, tool_name: str, arguments: dict | None = None) -> dict:
     """Dispatch a rule-matched or UI-requested tool call safely."""
     args = arguments or {}
@@ -375,6 +594,39 @@ def execute_direct_tool(db: Session, tool_name: str, arguments: dict | None = No
         return tool_set_weather_mode(db, str(args.get("weather_mode", "may_heatwave")))
     if tool_name == "run_benchmark_tool":
         return tool_run_benchmark(db, num_scenarios=int(args.get("num_scenarios", 50)))
+    if tool_name == "add_inventory_batch":
+        return tool_add_inventory_batch(
+            db,
+            crop_code=str(args.get("crop_code", "spinach")),
+            origin_code=str(args.get("origin_code", "farm_hatod")),
+            weight_kg=float(args.get("weight_kg", 250.0)),
+            batch_code=args.get("batch_code"),
+            harvest_age_hours=float(args.get("harvest_age_hours", 0.5)),
+        )
+    if tool_name == "update_inventory_batch":
+        return tool_update_inventory_batch(
+            db,
+            batch_code=str(args.get("batch_code", "B-01")),
+            weight_kg=args.get("weight_kg"),
+            delta_kg=args.get("delta_kg"),
+        )
+    if tool_name == "remove_inventory_batch":
+        return tool_remove_inventory_batch(db, batch_code=str(args.get("batch_code", "B-01")))
+    if tool_name == "reassign_batch_trip":
+        return tool_reassign_batch_trip(
+            db,
+            batch_code=str(args.get("batch_code", "B-01")),
+            vehicle_code=str(args.get("vehicle_code", "TRK-1")),
+            trip_index=int(args.get("trip_index", 0)),
+            destination_code=args.get("destination_code"),
+        )
+    if tool_name == "update_truck_trips":
+        return tool_update_truck_trips(
+            db,
+            vehicle_code=str(args.get("vehicle_code", "TRK-1")),
+            max_trips=args.get("max_trips"),
+            capacity_kg=args.get("capacity_kg"),
+        )
     if tool_name == "reset_demo":
         return tool_reset_demo(db, seed=int(args.get("seed", 42)), weather_mode=str(args.get("weather_mode", "may_heatwave")))
     if tool_name in ("control_playback", "open_screen", "highlight_vehicle"):

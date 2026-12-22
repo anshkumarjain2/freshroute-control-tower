@@ -1,5 +1,5 @@
 import React from 'react';
-import { BarChart3, CheckCircle2, Play, ShieldCheck } from 'lucide-react';
+import { BarChart3, CheckCircle2, Play } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -59,22 +59,6 @@ export const CompareView: React.FC<CompareViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Fair Testing Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-safe/40 bg-safe-container p-4 shadow-sm">
-        <div className="flex items-start gap-3">
-          <ShieldCheck className="mt-0.5 h-6 w-6 shrink-0 text-safe" />
-          <div>
-            <h2 className="font-headline text-lg font-bold text-on-safe-container">
-              Fair Strategy Comparison (Identical Noisy Actuals)
-            </h2>
-            <p className="text-xs text-on-safe-container/90">{compare.fair_testing_note}</p>
-          </div>
-        </div>
-        <span className="rounded-full border border-safe/40 bg-surface-lowest px-3 py-1 text-xs font-bold text-safe">
-          Seed {compare.seed} · {compare.weather_mode === 'may_heatwave' ? 'May Heatwave' : 'December'} · v{compare.plan_version}
-        </span>
-      </div>
-
       {/* Headline Gain Attribution Strip */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <div className="rounded-xl border border-safe/40 bg-surface-lowest p-4 shadow-sm">

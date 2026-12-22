@@ -82,3 +82,33 @@ class CommunicatorOutput(BaseModel):
     farmer_msg_en: str
     farmer_msg_hi: str
     ask_approval_text: str
+
+
+class OrchestratorTaskPlanOutput(BaseModel):
+    trigger_summary: str
+    inventory_task: str
+    fleet_task: str
+    shared_memory_keys: list[str] = Field(default_factory=list)
+
+
+class InventoryTempOutput(BaseModel):
+    ambient_temp_c: float
+    cold_room_failed: bool
+    cold_store_used_kg: float
+    cold_store_capacity_kg: float
+    ranked_batches: list[RiskItem] = Field(default_factory=list)
+    safety_passed: bool
+    issues: list[str] = Field(default_factory=list)
+    inventory_summary: str
+
+
+class FleetRouteOutput(BaseModel):
+    strategy_recommended: str
+    proposed_plan_id: int | None = None
+    expected_loss_inr: float
+    fifo_loss_inr: float
+    saved_vs_fifo_inr: float
+    safe_delivery_pct: float
+    active_trucks: int
+    delayed_trucks: list[str] = Field(default_factory=list)
+    route_summary: str

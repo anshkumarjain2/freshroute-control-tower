@@ -91,6 +91,9 @@ export function useVoiceAssistant(onTranscript: (text: string) => void) {
   const mediaRecRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const speakSeqRef = useRef(0);
 
   // Preload browser voices eagerly so the first spoken reply uses the Indian female voice
   useEffect(() => {
@@ -106,6 +109,15 @@ export function useVoiceAssistant(onTranscript: (text: string) => void) {
   }, []);
 
   const stopSpeaking = useCallback(() => {
+    speakSeqRef.current += 1;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current = null;
+    }
+    if (audioUrlRef.current) {
+      URL.revokeObjectURL(audioUrlRef.current);
+      audioUrlRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -114,29 +126,55 @@ export function useVoiceAssistant(onTranscript: (text: string) => void) {
   const speak = useCallback(
     (text: string, langHint?: string) => {
       setCaption(text);
-      if (muted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-      window.speechSynthesis.cancel();
+      if (muted || typeof window === 'undefined' || !text.trim()) return;
+      stopSpeaking();
+      const mySeq = speakSeqRef.current;
 
-      const utt = new SpeechSynthesisUtterance(text);
       const wantHindi =
-        langHint === 'hi' || langHint === 'hinglish' || /[\u0900-\u097F]/.test(text);
-      utt.lang = wantHindi ? 'hi-IN' : 'en-IN';
-      // Warm, friendly, clear pacing suited for an Indian female assistant voice
-      utt.rate = 0.96;
-      utt.pitch = 1.08;
-      utt.volume = 1.0;
+        langHint === 'hi' ||
+        langHint === 'hinglish' ||
+        voiceLang === 'hi-IN' ||
+        /[\u0900-\u097F]/.test(text);
+      const targetLang = wantHindi ? 'hi-IN' : 'en-IN';
 
-      const available =
-        voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices();
-      const chosen = pickSweetIndianFemaleVoice(available, wantHindi);
-      if (chosen) {
-        utt.voice = chosen;
-        utt.lang = chosen.lang;
-      }
+      // Prefer realistic sweet Gemini TTS female voice, falling back to browser SpeechSynthesis
+      void api
+        .speakAudio(text, targetLang)
+        .then((blob) => {
+          if (mySeq !== speakSeqRef.current) return;
+          const url = URL.createObjectURL(blob);
+          audioUrlRef.current = url;
+          const audio = new Audio(url);
+          audioRef.current = audio;
+          audio.onended = () => {
+            if (audioUrlRef.current === url) {
+              URL.revokeObjectURL(url);
+              audioUrlRef.current = null;
+            }
+          };
+          void audio.play().catch(() => {
+            // Browser autoplay or playback fallback
+          });
+        })
+        .catch(() => {
+          if (mySeq !== speakSeqRef.current || !('speechSynthesis' in window)) return;
+          const utt = new SpeechSynthesisUtterance(text);
+          utt.lang = targetLang;
+          utt.rate = 0.96;
+          utt.pitch = 1.08;
+          utt.volume = 1.0;
 
-      window.speechSynthesis.speak(utt);
+          const available =
+            voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices();
+          const chosen = pickSweetIndianFemaleVoice(available, wantHindi);
+          if (chosen) {
+            utt.voice = chosen;
+            utt.lang = chosen.lang;
+          }
+          window.speechSynthesis.speak(utt);
+        });
     },
-    [muted]
+    [muted, stopSpeaking, voiceLang]
   );
 
   const startLocalWhisper = useCallback(async () => {

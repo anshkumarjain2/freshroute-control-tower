@@ -39,7 +39,7 @@ CROPS_DATA = [
     {
         "code": "spinach",
         "name": "Spinach",
-        "l_ref_hours": 24.0,
+        "l_ref_hours": 34.0,
         "t_ref_c": 20.0,
         "q10": 2.5,
         "chilling_limit_c": 0.0,
@@ -56,7 +56,7 @@ CROPS_DATA = [
     {
         "code": "coriander",
         "name": "Coriander",
-        "l_ref_hours": 28.0,
+        "l_ref_hours": 38.0,
         "t_ref_c": 20.0,
         "q10": 2.5,
         "chilling_limit_c": 0.0,
@@ -73,7 +73,7 @@ CROPS_DATA = [
     {
         "code": "green_peas",
         "name": "Green Peas",
-        "l_ref_hours": 46.0,
+        "l_ref_hours": 52.0,
         "t_ref_c": 20.0,
         "q10": 2.3,
         "chilling_limit_c": 0.0,
@@ -353,24 +353,24 @@ def generate_batch_specs(seed: int = 42, weather_mode: str = "may_heatwave") -> 
     # Base blueprint ensures every farm and crop is represented and load is ~1.7x fleet cap (7140 kg)
     blueprint = [
         # (farm_code, crop_code, base_kg, base_harvest_age_hours, pre_aged_min)
-        ("farm_dewas", "spinach", 340, 3.5, 0),
-        ("farm_sanwer", "coriander", 280, 4.0, 0),
-        ("farm_depalpur", "green_peas", 420, 6.0, 0),
-        ("farm_hatod", "spinach", 310, 4.2, 0),
-        ("farm_betma", "coriander", 260, 4.8, 0),
-        ("farm_mhow", "green_peas", 390, 5.5, 0),
-        ("farm_sanwer", "cauliflower", 430, 8.0, 0),
-        ("farm_dewas", "cauliflower", 410, 9.5, 0),
-        ("farm_depalpur", "tomato", 480, 14.0, 0),
-        ("farm_betma", "tomato", 460, 16.0, 0),
-        ("farm_hatod", "banana", 440, 15.0, 0),
-        ("farm_mhow", "banana", 400, 13.0, 0),
-        ("farm_sanwer", "potato", 560, 26.0, 0),
-        ("farm_depalpur", "potato", 520, 28.0, 0),
-        ("farm_dewas", "potato", 480, 24.0, 0),
-        ("farm_mhow", "spinach", 290, 2.8, 0),
-        ("farm_betma", "green_peas", 360, 4.5, 0),
-        ("farm_hatod", "tomato", 450, 12.0, 0),
+        ("farm_dewas", "spinach", 340, 1.0, 0),
+        ("farm_sanwer", "coriander", 280, 1.2, 0),
+        ("farm_depalpur", "green_peas", 420, 2.5, 0),
+        ("farm_hatod", "spinach", 310, 1.3, 0),
+        ("farm_betma", "coriander", 260, 1.5, 0),
+        ("farm_mhow", "green_peas", 390, 2.2, 0),
+        ("farm_sanwer", "cauliflower", 430, 5.0, 0),
+        ("farm_dewas", "cauliflower", 410, 6.0, 0),
+        ("farm_depalpur", "tomato", 480, 10.0, 0),
+        ("farm_betma", "tomato", 460, 12.0, 0),
+        ("farm_hatod", "banana", 440, 11.0, 0),
+        ("farm_mhow", "banana", 400, 9.5, 0),
+        ("farm_sanwer", "potato", 560, 20.0, 0),
+        ("farm_depalpur", "potato", 520, 22.0, 0),
+        ("farm_dewas", "potato", 480, 18.0, 0),
+        ("farm_mhow", "spinach", 290, 0.3, 0),
+        ("farm_betma", "green_peas", 360, 1.8, 0),
+        ("farm_hatod", "tomato", 450, 8.5, 0),
     ]
 
     # Small seed-dependent jitter so 50-scenario benchmark tests diverse conditions
@@ -382,7 +382,7 @@ def generate_batch_specs(seed: int = 42, weather_mode: str = "may_heatwave") -> 
             # Shuffle farm assignments slightly for non-default benchmark seeds
             farm = rng.choice(farm_codes)
         weight_kg = round(base_kg * weight_jitter, 0)
-        age_hours = max(1.0, base_age_h + age_jitter)
+        age_hours = max(0.5, base_age_h + age_jitter)
         # In heatwave mode, also slightly vary initial life used to represent field exposure
         field_exposure_extra = rng.uniform(0.0, 0.06) if weather_mode == "may_heatwave" else rng.uniform(0.0, 0.02)
         specs.append(
@@ -427,6 +427,10 @@ def reset_and_seed_db(
             db.add(c)
             db.flush()
             crops_by_code[c.code] = c
+        else:
+            existing = crops_by_code[cdata["code"]]
+            for k, v in cdata.items():
+                setattr(existing, k, v)
 
     # Upsert locations
     locs_by_code: dict[str, Location] = {l.code: l for l in db.query(Location).all()}

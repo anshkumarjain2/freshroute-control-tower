@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -7,49 +7,22 @@ import {
   Globe,
   Map as MapIcon,
   MessageSquare,
-  Scale,
   Snowflake,
   Thermometer,
   Truck,
   X,
 } from 'lucide-react';
-import {
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
 import { api, fmtClock, fmtINR } from '../api';
-import type { AgentRunItem, AppState, SmsPreview } from '../types';
-import { AgentRoom } from './AgentRoom';
+import type { AppState, SmsPreview } from '../types';
 import { LivingWorldMap } from './LivingWorldMap';
 import { MapCanvas } from './MapCanvas';
 
 interface ControlTowerProps {
   state: AppState;
   busy: boolean;
-  runs: AgentRunItem[];
-  agentSending: boolean;
-  caption: string;
-  listening: boolean;
-  voiceLang: 'en-IN' | 'hi-IN';
-  muted: boolean;
-  onToggleLang: () => void;
-  onToggleMute: () => void;
-  onStartTalk: () => void;
-  onStopTalk: () => void;
-  onStopSpeaking: () => void;
-  onSendCommand: (text: string) => void;
-  onApprovePlan: () => void;
-  onRejectPlan: () => void;
   onDelayVehicle: (vehicle_code: string, delay_min: number) => void;
   onTempSpike: () => void;
   onColdRoomFail: () => void;
-  onJudgeRun: (vehicle_code: string, delay_min: number, ambient_temp_c: number) => void;
   onToggleNoSensor: (enabled: boolean) => void;
 }
 
@@ -93,24 +66,9 @@ const RISK_PILL: Record<string, string> = {
 export const ControlTower: React.FC<ControlTowerProps> = ({
   state,
   busy,
-  runs,
-  agentSending,
-  caption,
-  listening,
-  voiceLang,
-  muted,
-  onToggleLang,
-  onToggleMute,
-  onStartTalk,
-  onStopTalk,
-  onStopSpeaking,
-  onSendCommand,
-  onApprovePlan,
-  onRejectPlan,
   onDelayVehicle,
   onTempSpike,
   onColdRoomFail,
-  onJudgeRun,
   onToggleNoSensor,
 }) => {
   const [mapMode, setMapMode] = useState<'living' | 'real'>('living');
@@ -118,9 +76,6 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
   const [smsLoading, setSmsLoading] = useState(false);
   const [problemTruck, setProblemTruck] = useState('TRK-2');
   const [problemDelay, setProblemDelay] = useState(65);
-  const [judgeTruck, setJudgeTruck] = useState('TRK-2');
-  const [judgeDelay, setJudgeDelay] = useState(90);
-  const [judgeTemp, setJudgeTemp] = useState(42);
   const [inspector, setInspector] = useState<{ title: string; subtitle: string; body: string } | null>(null);
 
   const inspect = (title: string, subtitle: string, body: string) => {
@@ -144,46 +99,6 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
   const coldStoreLoc = state.locations.find((l) => l.location_type === 'cold_store');
   const coldUsedKg = state.active_plan?.cold_store_used_kg ?? 0;
   const coldCapacityKg = state.active_plan?.cold_store_capacity_kg ?? coldStoreLoc?.cold_capacity_kg ?? 2200;
-
-  // Group temperature readings cleanly by timestamp into 3 separate physical channels
-  const tempSeries = useMemo(() => {
-    const byTime = new Map<
-      number,
-      { simMin: number; time: string; ambientVals: number[]; reeferVals: number[]; coldVals: number[] }
-    >();
-    for (const r of state.temperature_readings) {
-      const bucket = Math.round(r.sim_time_min);
-      if (!byTime.has(bucket)) {
-        byTime.set(bucket, {
-          simMin: bucket,
-          time: fmtClock(bucket),
-          ambientVals: [],
-          reeferVals: [],
-          coldVals: [],
-        });
-      }
-      const entry = byTime.get(bucket)!;
-      if (r.source === 'cold_store' || (r.location_name && r.location_name.includes('Cold'))) {
-        entry.coldVals.push(r.actual_temp_c);
-      } else if (r.vehicle_code === 'TRK-1' || r.vehicle_code === 'TRK-2') {
-        entry.reeferVals.push(r.actual_temp_c);
-      } else {
-        entry.ambientVals.push(r.actual_temp_c);
-      }
-    }
-    const avg = (arr: number[]) =>
-      arr.length > 0 ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1)) : null;
-
-    return Array.from(byTime.values())
-      .sort((a, b) => a.simMin - b.simMin)
-      .slice(-24)
-      .map((row) => ({
-        time: row.time,
-        ambient: avg(row.ambientVals),
-        reefer: avg(row.reeferVals),
-        coldStore: avg(row.coldVals),
-      }));
-  }, [state.temperature_readings]);
 
   const kpi = state.kpi_summary;
   const savedPct =
@@ -347,57 +262,6 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
             <Snowflake className="h-3.5 w-3.5" />
             {state.cold_room_failed ? 'Cold Room Failed' : 'Cold Room Failure'}
           </button>
-
-          <div className="hidden h-5 w-px bg-outline-soft xl:block" />
-
-          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-ink">
-            <span className="inline-flex items-center gap-1 uppercase tracking-wider text-primary">
-              <Scale className="h-3.5 w-3.5" />
-              Custom Judge Scenario:
-            </span>
-            <select
-              value={judgeTruck}
-              onChange={(e) => setJudgeTruck(e.target.value)}
-              className="rounded-md border border-outline-soft bg-surface-low px-2 py-1 text-xs font-bold text-ink"
-            >
-              {state.vehicles.map((v) => (
-                <option key={v.code} value={v.code}>
-                  {v.code} ({v.vehicle_type === 'refrigerated' ? 'Reefer' : 'Open'})
-                </option>
-              ))}
-            </select>
-            <label className="flex items-center gap-1.5 text-ink-muted">
-              Delay <span className="tabular-nums text-ink">{judgeDelay}m</span>
-              <input
-                type="range"
-                min={0}
-                max={240}
-                step={15}
-                value={judgeDelay}
-                onChange={(e) => setJudgeDelay(Number(e.target.value))}
-                className="w-20 accent-warning"
-              />
-            </label>
-            <label className="flex items-center gap-1.5 text-ink-muted">
-              Ambient <span className="tabular-nums text-danger">{judgeTemp}°C</span>
-              <input
-                type="range"
-                min={10}
-                max={50}
-                step={1}
-                value={judgeTemp}
-                onChange={(e) => setJudgeTemp(Number(e.target.value))}
-                className="w-20 accent-danger"
-              />
-            </label>
-            <button
-              disabled={busy}
-              onClick={() => onJudgeRun(judgeTruck, judgeDelay, judgeTemp)}
-              className="rounded-md bg-primary px-3 py-1 text-xs font-extrabold text-on-primary hover:opacity-95 disabled:opacity-50"
-            >
-              Re-plan Live
-            </button>
-          </div>
         </div>
       </section>
 
@@ -623,36 +487,11 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
         </section>
       </div>
 
-      {/* ROW 3: 5-Character Agent Room (8) + Decision Log (4) */}
-      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-        <div className="lg:col-span-8">
-          <AgentRoom
-            runs={runs}
-            llmConfigured={Boolean(state.llm_configured)}
-            llmModel={state.llm_model || 'gemini/gemini-3.6-flash'}
-            proposedPlan={state.proposed_plan}
-            activePlan={state.active_plan}
-            sending={agentSending}
-            caption={caption}
-            listening={listening}
-            voiceLang={voiceLang}
-            muted={muted}
-            onToggleLang={onToggleLang}
-            onToggleMute={onToggleMute}
-            onStartTalk={onStartTalk}
-            onStopTalk={onStopTalk}
-            onStopSpeaking={onStopSpeaking}
-            onSendCommand={onSendCommand}
-            onApprovePlan={onApprovePlan}
-            onRejectPlan={onRejectPlan}
-            onInspect={inspect}
-          />
-        </div>
-
-        <section
-          aria-label="Decision log"
-          className="flex flex-col rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm lg:col-span-4"
-        >
+      {/* ROW 3: Decision Log */}
+      <section
+        aria-label="Decision log"
+        className="flex flex-col rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm"
+      >
           <div className="flex items-center justify-between pb-2">
             <h2 className="font-headline text-lg font-bold leading-none text-ink">Decision log</h2>
             <span className="tabular-nums text-[11px] font-semibold text-ink-muted">
@@ -688,75 +527,12 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
             ))}
           </div>
         </section>
-      </div>
-
-      {/* Temperature Readings Chart (3 Clean Channels + Legend) */}
-      <section className="rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Thermometer className="h-4 w-4 text-primary" />
-            <h3 className="font-headline text-base font-bold text-ink">
-              Temperature Readings (°C)
-            </h3>
-          </div>
-          <span className="text-[11px] font-semibold text-ink-muted">
-            {state.weather_mode === 'may_heatwave' ? 'May Heatwave' : 'December'} · Ambient{' '}
-            {state.ambient_temp_c.toFixed(1)}°C · Cold Store {state.cold_room_temp_c.toFixed(1)}°C
-          </span>
-        </div>
-        <div className="h-[200px]">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={tempSeries}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#D4E5F4" />
-              <XAxis dataKey="time" stroke="#51606D" fontSize={11} />
-              <YAxis stroke="#51606D" fontSize={11} domain={[0, 48]} />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: '#FFFFFF',
-                  borderColor: '#B8C9D7',
-                  color: '#10202B',
-                  borderRadius: '8px',
-                  fontSize: 12,
-                }}
-              />
-              <Legend />
-              <Line
-                type="monotone"
-                dataKey="ambient"
-                stroke="#F2A900"
-                strokeWidth={2.5}
-                dot={{ r: 2.5 }}
-                connectNulls
-                name="Ambient / Open Trucks (°C)"
-              />
-              <Line
-                type="monotone"
-                dataKey="reefer"
-                stroke="#12499C"
-                strokeWidth={2.5}
-                dot={{ r: 2.5 }}
-                connectNulls
-                name="Reefer Trucks (°C)"
-              />
-              <Line
-                type="monotone"
-                dataKey="coldStore"
-                stroke="#14663A"
-                strokeWidth={2.5}
-                dot={{ r: 2.5 }}
-                connectNulls
-                name="Rau Cold Store (°C)"
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      </section>
 
       {/* Fixed Entity Inspector Drawer */}
       {inspector && (
         <aside
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-[1500] w-80 rounded-xl border-2 border-primary bg-surface-lowest p-4 shadow-xl"
+          className="fixed bottom-5 left-5 z-[1500] w-80 rounded-xl border-2 border-primary bg-surface-lowest p-4 shadow-xl"
         >
           <div className="mb-1.5 flex items-start justify-between gap-2">
             <div>

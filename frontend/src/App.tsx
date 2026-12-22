@@ -3,12 +3,8 @@ import {
   Activity,
   BarChart3,
   CalendarClock,
-  CheckCircle2,
-  Pause,
-  Play,
+  Radio,
   RotateCcw,
-  Snowflake,
-  Sun,
   Warehouse,
 } from 'lucide-react';
 import { api } from './api';
@@ -25,6 +21,11 @@ import { ControlTower } from './components/ControlTower';
 import { PlanView } from './components/PlanView';
 import { WarehouseView } from './components/WarehouseView';
 import { CompareView } from './components/CompareView';
+import { FloatingTruckChatbot } from './components/FloatingTruckChatbot';
+import { DriverView } from './components/DriverView';
+import { LiveVoiceAgentModal } from './components/LiveVoiceAgentModal';
+import { ManualFleetPlanner } from './components/ManualFleetPlanner';
+import { ManualInventoryPlanner } from './components/ManualInventoryPlanner';
 import { useVoiceAssistant } from './components/VoiceBar';
 
 type TabKey = 'tower' | 'plan' | 'warehouses' | 'compare';
@@ -45,6 +46,14 @@ export default function App() {
   const [agentSending, setAgentSending] = useState(false);
   const [benchmarkBusy, setBenchmarkBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [liveOpen, setLiveOpen] = useState(false);
+  const [driverRouteTruck, setDriverRouteTruck] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const m = /^\/driver\/([^/]+)/i.exec(window.location.pathname);
+    if (m) return decodeURIComponent(m[1]).toUpperCase();
+    const qp = new URLSearchParams(window.location.search).get('driver');
+    return qp ? qp.toUpperCase() : null;
+  });
   const [error, setError] = useState<string | null>(null);
 
   const warnedRef = useRef<Set<string>>(new Set());
@@ -86,6 +95,9 @@ export default function App() {
         const latest = await api.getAgentRuns(10);
         setRuns(latest);
         if (latest[0] && latest[0].status !== 'running') {
+          if (latest[0].reply_text) {
+            voiceRef.current?.(latest[0].reply_text, latest[0].language);
+          }
           const [s, p, c] = await Promise.all([api.getState(), api.getPlan(), api.getCompare()]);
           setState(s);
           setPlanView(p);
@@ -113,11 +125,14 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [playing, speed]);
 
+  const voiceLangRef = useRef<'en-IN' | 'hi-IN'>('en-IN');
+
   const handleAgentCommand = useCallback(async (text: string, trigger: 'command' | 'voice' = 'command') => {
     setAgentSending(true);
     setError(null);
     try {
-      const res = await api.sendAgentCommand(text, trigger);
+      const prefLang = voiceLangRef.current === 'hi-IN' ? 'hi' : 'en';
+      const res = await api.sendAgentCommand(text, trigger, prefLang);
       setState(res.state);
       if (res.needs_confirmation && res.pending_tool === 'reset_demo') {
         setConfirmReset(true);
@@ -156,6 +171,7 @@ export default function App() {
     void handleAgentCommand(transcript, 'voice');
   });
   voiceRef.current = voice.speak;
+  voiceLangRef.current = voice.voiceLang;
 
   // Proactive one-time warning when a truck becomes delayed or a batch newly turns CRITICAL
   useEffect(() => {
@@ -261,10 +277,19 @@ export default function App() {
     }
   };
 
-  const fifoBeatPct =
-    state && state.kpi_summary.fifo_loss_inr > 0
-      ? Math.round((state.kpi_summary.saved_vs_fifo_inr / state.kpi_summary.fifo_loss_inr) * 100)
-      : 0;
+  if (driverRouteTruck) {
+    return (
+      <DriverView
+        initialTruck={driverRouteTruck}
+        onExitDriverMode={() => {
+          setDriverRouteTruck(null);
+          if (typeof window !== 'undefined') {
+            window.history.replaceState({}, '', '/');
+          }
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-surface font-body text-ink">
@@ -321,70 +346,14 @@ export default function App() {
 
           {/* Right Live Controls */}
           <div className="flex flex-wrap items-center gap-2">
-            {state && (
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-extrabold ${
-                  fifoBeatPct >= 0 ? 'bg-safe text-on-safe' : 'bg-danger text-on-danger'
-                }`}
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                FIFO beat {fifoBeatPct >= 0 ? `+${fifoBeatPct}%` : `${fifoBeatPct}%`}
-              </span>
-            )}
-
-            {state && (
-              <div className="tabular-nums rounded-lg border border-outline-soft bg-surface-low px-2.5 py-1 text-xs font-extrabold text-ink">
-                {state.clock_label}
-              </div>
-            )}
-
-            <div className="flex rounded-lg border border-outline-soft bg-surface-low p-0.5 text-[11px] font-bold">
-              <button
-                disabled={busy}
-                onClick={() => handleReset('may_heatwave')}
-                className={`flex items-center gap-1 rounded-md px-2 py-1 ${
-                  state?.weather_mode === 'may_heatwave'
-                    ? 'bg-warning text-on-warning'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Sun className="h-3 w-3" />
-                May Heat
-              </button>
-              <button
-                disabled={busy}
-                onClick={() => handleReset('december')}
-                className={`flex items-center gap-1 rounded-md px-2 py-1 ${
-                  state?.weather_mode === 'december'
-                    ? 'bg-primary text-on-primary'
-                    : 'text-ink-muted hover:text-ink'
-                }`}
-              >
-                <Snowflake className="h-3 w-3" />
-                Dec
-              </button>
-            </div>
-
             <button
-              onClick={() => setPlaying((p) => !p)}
-              className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold ${
-                playing ? 'bg-warning text-on-warning' : 'bg-primary text-on-primary hover:opacity-95'
-              }`}
+              type="button"
+              onClick={() => setLiveOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg bg-[#0F172A] px-3 py-1 text-xs font-extrabold text-white shadow-xs transition hover:bg-[#1E3A8A]"
             >
-              {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-              {playing ? 'Pause' : 'Play'}
+              <Radio className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
+              Live
             </button>
-            <select
-              value={speed}
-              onChange={(e) => setSpeed(Number(e.target.value))}
-              aria-label="Simulation speed"
-              className="rounded-lg border border-outline-soft bg-surface-lowest px-2 py-1 text-xs font-bold text-ink"
-            >
-              <option value={5}>5 min/s</option>
-              <option value={10}>10 min/s</option>
-              <option value={20}>20 min/s</option>
-              <option value={35}>35 min/s</option>
-            </select>
 
             <button
               disabled={busy}
@@ -422,28 +391,11 @@ export default function App() {
           <ControlTower
             state={state}
             busy={busy}
-            runs={runs}
-            agentSending={agentSending}
-            caption={voice.caption}
-            listening={voice.listening}
-            voiceLang={voice.voiceLang}
-            muted={voice.muted}
-            onToggleLang={voice.toggleLang}
-            onToggleMute={voice.toggleMute}
-            onStartTalk={voice.startTalk}
-            onStopTalk={voice.stopTalk}
-            onStopSpeaking={voice.stopSpeaking}
-            onSendCommand={(text) => void handleAgentCommand(text, 'command')}
-            onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
-            onRejectPlan={() => void handleAction(() => api.rejectPlan(state.proposed_plan?.id))}
             onDelayVehicle={(veh, delayMin) =>
               void handleAgentCommand(`${veh} delayed ${delayMin} minutes`, 'command')
             }
             onTempSpike={() => void handleAgentCommand('Temperature spike 7 degrees', 'command')}
             onColdRoomFail={() => void handleAgentCommand('Cold room failure', 'command')}
-            onJudgeRun={(veh, delay, temp) =>
-              void handleAction(() => api.runJudgeMode(veh, delay, temp))
-            }
             onToggleNoSensor={(enabled) =>
               void handleAction(() => api.setNoSensorMode(enabled))
             }
@@ -469,7 +421,81 @@ export default function App() {
             onRunBenchmark={handleRunBenchmark}
           />
         )}
+
+        {state && tab === 'plan' && (
+          <ManualFleetPlanner
+            state={state}
+            busy={busy}
+            onAddTruckAndPlan={(payload) =>
+              void handleAction(async () => {
+                await api.upsertVehicle(payload);
+                return api.manualReplan();
+              })
+            }
+            onReplan={() => void handleAction(() => api.manualReplan())}
+            onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
+          />
+        )}
+
+        {state && tab === 'warehouses' && (
+          <ManualInventoryPlanner
+            state={state}
+            crops={crops}
+            busy={busy}
+            onAddAndPlan={(payload) =>
+              void handleAction(async () => {
+                await api.upsertBatch(payload);
+                return api.manualReplan();
+              })
+            }
+            onRemoveBatch={(batchCode) =>
+              void handleAction(async () => {
+                await api.deleteBatch(batchCode);
+                return api.manualReplan();
+              })
+            }
+            onReplan={() => void handleAction(() => api.manualReplan())}
+            onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
+          />
+        )}
       </main>
+
+      {/* Floating Mini-Truck Chatbot at Bottom-Right */}
+      {state && (
+        <FloatingTruckChatbot
+          runs={runs}
+          llmConfigured={Boolean(state.llm_configured)}
+          llmModel={state.llm_model || 'gemini/gemini-3-flash-preview'}
+          proposedPlan={state.proposed_plan}
+          activePlan={state.active_plan}
+          sending={agentSending}
+          caption={voice.caption}
+          listening={voice.listening}
+          voiceLang={voice.voiceLang}
+          muted={voice.muted}
+          onToggleLang={voice.toggleLang}
+          onToggleMute={voice.toggleMute}
+          onStartTalk={voice.startTalk}
+          onStopTalk={voice.stopTalk}
+          onStopSpeaking={voice.stopSpeaking}
+          onSendCommand={(text) => void handleAgentCommand(text, 'command')}
+          onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
+          onRejectPlan={() => void handleAction(() => api.rejectPlan(state.proposed_plan?.id))}
+        />
+      )}
+
+      {/* Live Voice Agent Modal */}
+      {state && (
+        <LiveVoiceAgentModal
+          open={liveOpen}
+          state={state}
+          onClose={() => setLiveOpen(false)}
+          onStateUpdate={(next) => {
+            setState(next);
+            void refreshAll();
+          }}
+        />
+      )}
 
       {/* Confirmation Dialog before Reset Demo */}
       {confirmReset && (

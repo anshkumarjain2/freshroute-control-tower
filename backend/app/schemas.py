@@ -44,8 +44,14 @@ class BenchmarkRequest(BaseModel):
 class AgentCommandRequest(BaseModel):
     text: str = Field(min_length=1, max_length=500)
     trigger_type: Literal["command", "voice", "system"] = "command"
+    preferred_language: Literal["auto", "en", "hi"] | None = None
     stub_llm: bool = False
     run_async: bool = True
+
+
+class VoiceSpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+    language: str = Field(default="en-IN")
 
 
 class UpsertBatchRequest(BaseModel):

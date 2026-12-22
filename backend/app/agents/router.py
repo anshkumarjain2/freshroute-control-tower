@@ -82,6 +82,51 @@ def _extract_truck_code(text: str) -> str:
     return "TRK-2"
 
 
+def _extract_crop_code(text: str) -> str | None:
+    lower = text.lower()
+    mapping = {
+        "spinach": "spinach", "palak": "spinach",
+        "coriander": "coriander", "dhaniya": "coriander",
+        "green pea": "green_peas", "peas": "green_peas", "matar": "green_peas",
+        "cauliflower": "cauliflower", "gobhi": "cauliflower",
+        "tomato": "tomato", "tamatar": "tomato",
+        "banana": "banana", "kela": "banana",
+        "potato": "potato", "aloo": "potato",
+    }
+    for key, code in mapping.items():
+        if key in lower:
+            return code
+    return None
+
+
+def _extract_farm_code(text: str) -> str:
+    lower = text.lower()
+    for code, kw in [
+        ("farm_sanwer", "sanwer"),
+        ("farm_depalpur", "depalpur"),
+        ("farm_hatod", "hatod"),
+        ("farm_betma", "betma"),
+        ("farm_mhow", "mhow"),
+        ("farm_dewas", "dewas"),
+    ]:
+        if kw in lower:
+            return code
+    return "farm_hatod"
+
+
+def _extract_dest_code(text: str) -> str | None:
+    lower = text.lower()
+    if "cold" in lower or "rau" in lower:
+        return "cold_rau"
+    if "vijay" in lower:
+        return "buyer_vijaynagar"
+    if "pithampur" in lower:
+        return "buyer_pithampur"
+    if "mandi" in lower or "choithram" in lower:
+        return "mandi_choithram"
+    return None
+
+
 def _extract_batch_code(text: str) -> str | None:
     m = re.search(r"\b[Bb][-_ ]?(\d{1,2})\b", text)
     if m:
@@ -173,8 +218,85 @@ def match_command(text: str) -> MatchedCommand | None:
             is_disruption=True,
         )
 
-    # 7. Highlight / inspect specific batch or truck
+    # 7. Inventory stock editing (Inventory & Cold-Chain Manager)
     b_code = _extract_batch_code(raw)
+    m_kg = re.search(r"(\d+(?:\.\d+)?)\s*(?:kg|kilo|kilogram)\b", lower)
+    kg_val = float(m_kg.group(1)) if m_kg else None
+
+    if b_code and re.search(r"\b(remove|delete|drop|hatao|nikalo)\b", lower) and not kg_val:
+        return MatchedCommand(
+            tool_name="remove_inventory_batch",
+            arguments={"batch_code": b_code},
+            language=lang,
+            agent_hint="rescue",
+        )
+    if b_code and kg_val and re.search(r"\b(remove|reduce|subtract|kam|ghatao)\b", lower):
+        return MatchedCommand(
+            tool_name="update_inventory_batch",
+            arguments={"batch_code": b_code, "delta_kg": -kg_val},
+            language=lang,
+            agent_hint="rescue",
+        )
+    if b_code and kg_val and re.search(r"\b(add|increase|badhao|jodo)\b", lower):
+        return MatchedCommand(
+            tool_name="update_inventory_batch",
+            arguments={"batch_code": b_code, "delta_kg": kg_val},
+            language=lang,
+            agent_hint="rescue",
+        )
+    if b_code and kg_val and re.search(r"\b(set|update|change|edit|make)\b", lower):
+        return MatchedCommand(
+            tool_name="update_inventory_batch",
+            arguments={"batch_code": b_code, "weight_kg": kg_val},
+            language=lang,
+            agent_hint="rescue",
+        )
+    crop_code = _extract_crop_code(raw)
+    if crop_code and re.search(r"\b(add|new|create|jodo|daalo)\b", lower):
+        return MatchedCommand(
+            tool_name="add_inventory_batch",
+            arguments={
+                "crop_code": crop_code,
+                "origin_code": _extract_farm_code(raw),
+                "weight_kg": kg_val or 250.0,
+            },
+            language=lang,
+            agent_hint="rescue",
+        )
+
+    # 8. Trip planning & trip editing (Fleet & Route Manager)
+    if b_code and re.search(r"\b(move|assign|put|send|shift|reassign|bhejo|daalo)\b", lower) and (
+        re.search(r"(truck|trk|van|gaadi|ट्रक)", lower) or _extract_dest_code(raw) is not None
+    ):
+        m_trip = re.search(r"trip\s*(\d+)", lower)
+        trip_idx = max(0, int(m_trip.group(1)) - 1) if m_trip else 0
+        return MatchedCommand(
+            tool_name="reassign_batch_trip",
+            arguments={
+                "batch_code": b_code,
+                "vehicle_code": _extract_truck_code(raw),
+                "trip_index": trip_idx,
+                "destination_code": _extract_dest_code(raw),
+            },
+            language=lang,
+            agent_hint="planner",
+        )
+    if re.search(r"(truck|trk|ट्रक)\s*[#-]?\s*([1-4])", lower) and re.search(r"(max\s*trips?|trips?|capacity)", lower):
+        m_trips = re.search(r"(\d+)\s*trips?", lower)
+        m_cap = re.search(r"(\d+)\s*(?:kg|capacity)", lower)
+        if m_trips or m_cap:
+            return MatchedCommand(
+                tool_name="update_truck_trips",
+                arguments={
+                    "vehicle_code": _extract_truck_code(raw),
+                    "max_trips": int(m_trips.group(1)) if m_trips else None,
+                    "capacity_kg": float(m_cap.group(1)) if m_cap else None,
+                },
+                language=lang,
+                agent_hint="planner",
+            )
+
+    # 9. Highlight / inspect specific batch or truck
     if b_code and re.search(r"(detail|status|show|check|about|info|highlight|batao|dikhao|बताओ|दिखाओ|कैसा|हाल)", lower):
         return MatchedCommand(tool_name="get_batch_details", arguments={"batch_code": b_code}, language=lang, is_question=True, agent_hint="risk")
     if re.search(r"(highlight|focus|dikhao|दिखाओ)", lower) and re.search(r"(truck|trk|ट्रक)", lower):

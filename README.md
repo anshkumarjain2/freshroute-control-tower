@@ -1,6 +1,6 @@
 # FreshRoute — Perishable Logistics Control Tower (NEXATHON 2026 PS-15)
 
-FreshRoute reduces fresh-produce spoilage along the Indore corridor by combining a **Q10 + chilling-injury shelf-life engine**, **Google OR-Tools pickup-and-delivery routing**, **multi-option rescue optimization**, **CrewAI Flow multi-agent orchestration (Gemini 3.6 Flash)**, **approval-gated re-planning**, **Supabase Auth**, **Google Maps Platform**, and **bilingual English / Hindi / Hinglish voice control** inside a bright **Living Produce Control Tower**.
+FreshRoute reduces fresh-produce spoilage along the Indore corridor by combining a **Q10 + chilling-injury shelf-life engine**, **Google OR-Tools pickup-and-delivery routing**, **multi-option rescue optimization**, **3-agent shared-memory CrewAI orchestration (`gemini/gemini-3-flash-preview`)**, **approval-gated re-planning**, **Google Maps Platform**, **Driver Trip Sheet PDF export**, and **bilingual English / Hindi / Hinglish voice & Live AI control** inside a bright **Living Produce Control Tower**.
 
 - **Live Deployment:** [https://freshroute-ecru.vercel.app](https://freshroute-ecru.vercel.app) *(Vercel Services: Vite frontend + FastAPI backend)*
 - **API Docs (Swagger):** `/docs` (local: `http://127.0.0.1:8000/docs`)
@@ -28,10 +28,11 @@ FreshRoute reduces fresh-produce spoilage along the Indore corridor by combining
 ### 3. Dedicated Screens
 | Tab | Purpose |
 |---|---|
-| **Control Tower** | KPIs, animated map / real map toggle, disruption buttons, Judge Mode, No-Sensor Mode, risk-ranked batches, 5-character Agent Room, decision log, live temperature chart |
-| **Plan** | Vehicle trip timelines (Before vs After vs Proposed), load vs capacity chart, cold store & rescue assignments, **Rupees Saved per Decision** table (negatives highlighted honestly in red), stop manifest, approximate crop parameter table |
-| **Warehouses** | Live **Rau Cold Store** chamber temperature/capacity sliders, outage simulation & compressor restore, and batch-by-batch **chilling/ethylene compatibility matrix** |
-| **Compare** | Fair-testing table, gain attribution (priority ordering vs rescue options), and **50-scenario honest benchmark** reporting how often FreshRoute loses |
+| **Control Tower** | KPIs, animated map / real map toggle, disruption buttons, No-Sensor Mode, risk-ranked batches, full-width decision log |
+| **Plan** | Truck filter bar, interactive Google/OSM Route Map + trip stop flow cards for the selected truck, **Telegram**, **SMS**, **Copy**, **Driver View**, and **Download Driver PDF**, timelines, load vs capacity chart, cold store & rescue assignments, **Rupees Saved per Decision** table, stop manifest, **Manual Fleet & Trip Planner** (add trucks & plan trips) |
+| **Driver View (`/driver/TRK-1`)** | Mobile-first auto-refreshing route view with 1-tap Google Maps navigation, cargo details, and PDF download |
+| **Warehouses** | Live **Rau Cold Store** status, batch-by-batch **chilling/ethylene compatibility matrix**, and **Manual Inventory & Trip Planner** (add/remove batches & plan trips) |
+| **Compare** | Gain attribution (priority ordering vs rescue options) and **50-scenario honest benchmark** reporting how often FreshRoute loses |
 
 ### 4. Four Judge & Realism Features
 1. **Last Safe Action Countdown**: Simulates delayed start times for each at-risk batch and shows the latest safe dispatch time with a live countdown (or `"No safe action"`).
@@ -39,11 +40,11 @@ FreshRoute reduces fresh-produce spoilage along the Indore corridor by combining
 3. **Per-Decision Rupees Saved**: Compares expected loss **with vs without** each batch's decision under identical conditions — including negative results in red.
 4. **No-Sensor Mode**: Replaces live sensors with a weather-profile temperature band (±4°C), displays **Best / Worst** remaining hours, and plans conservatively on the worst case.
 
-### 5. Multi-Agent Orchestration, Voice & Auth
-- **5-Character Agent Room (`AgentRoom.tsx`)**: Animated robot cards for **Risk Analyst**, **Logistics Planner**, **Rescue Broker**, **Safety Auditor**, and **Communicator**, driven live by `agent_runs` / `agent_steps` (`crewai.events`).
-- **Rule Router + CrewAI Flow (`backend/app/agents/`)**: English, Hindi, and Hinglish commands hit a zero-LLM rule matcher first; disruptions trigger the 5-agent sequential crew with **code guardrails** (max 2 retries). **Approval Gate**: agents only propose — nothing applies until you click **Approve & Apply** or confirm.
-- **Voice Assistant (`VoiceBar.tsx`)**: Push-to-talk (hold **Mic** or **Space**), Web Speech API (`en-IN` / `hi-IN`) with local `faster-whisper` backend fallback, and warm Indian female `speechSynthesis` replies with captions and mute.
-- **Supabase Auth (`AuthGate.tsx`)**: Email/password Login & Sign Up powered by Supabase Auth, plus **Continue to Demo as Guest** for instant judging.
+### 5. 3-Agent Shared-Memory Orchestration, Live Voice & Copilot
+- **Floating `FreshRoute Copilot` (`FloatingTruckChatbot.tsx` + `AgentRoom.tsx`)**: Bottom-right mini-truck button opens a clean vertical copilot panel with a compact 3-agent status strip (**Orchestrator**, **Fleet & Route Manager**, **Inventory & Cold-Chain Manager**), `EN` / `HI` language toggle (replies in Hindi even when asked in English), KPI pills, collapsible trace, quick prompts, and push-to-talk mic.
+- **Top-Bar `Live` Voice Agent (`LiveVoiceAgentModal.tsx`)**: Located next to **Reset** for hands-free real-time voice conversations grounded in all live inventory batches, trucks, and trips (`POST /api/agent/live`).
+- **Rule Router + 3-Agent Crew (`backend/app/agents/`)**: English, Hindi, and Hinglish commands hit a zero-LLM rule matcher first; inventory edits (`add`/`update`/`remove` batches), trip edits (`reassign` batch to truck/trip, update truck capacity/trips), and disruptions run through the 3-agent shared-memory crew (`SharedAgentMemory`) with **code guardrails** and plain-language solutions. **Approval Gate**: agents only propose — nothing applies until you click **Approve**.
+- **Neural Female TTS (`VoiceBar.tsx` + `/api/voice/speak`)**: Uses `gemini-2.5-flash-preview-tts` (`Aoede` warm female voice) with automatic browser `speechSynthesis` fallback, plus Web Speech API (`en-IN` / `hi-IN`) and local `faster-whisper` STT fallback.
 
 ---
 
@@ -63,9 +64,9 @@ flowchart LR
     VOICE["faster-whisper STT Fallback"]
   end
 
-  subgraph AI["CrewAI Flow Orchestrator (Gemini 3.6 Flash)"]
+  subgraph AI["CrewAI Flow Orchestrator (Gemini 3 Flash)"]
     ROUTER["EN/HI/Hinglish<br/>Rule Matcher (0 LLM)"]
-    CREW["5-Agent Sequential Crew<br/>Risk → Planner → Rescue → Auditor → Communicator"]
+    CREW["3-Agent Shared-Memory Crew<br/>Orchestrator ↔ Inventory & Cold-Chain ↔ Fleet & Route"]
     GUARD["Code Guardrails<br/>(Capacity / Chilling / Ethylene / Numbers)"]
   end
 
@@ -108,7 +109,9 @@ run.bat
 **Backend (`backend/.env`, see `backend/.env.example`)**
 - `DATABASE_URL` — `sqlite:///./freshroute.db` (default) or PostgreSQL connection URI
 - `GEMINI_API_KEY` — Gemini API key kept strictly server-side
-- `FRESHROUTE_LLM_MODEL` — defaults to `gemini/gemini-3.6-flash`
+- `GEMINI_4_API_KEY` — optional separate key for the Live Voice Agent
+- `FRESHROUTE_LLM_MODEL` — defaults to `gemini/gemini-3-flash-preview`
+- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_DEFAULT_CHAT_ID`, `TELEGRAM_DRIVER_CHATS` — Telegram Bot API driver dispatch (route + PDF)
 - `CREWAI_TRACING_ENABLED=false`, `CREWAI_DISABLE_TELEMETRY=true`
 - `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY` — optional token verification via `/api/auth/me`
 - `ORTOOLS_TIME_LIMIT_SECONDS=5`, `AGENT_ORTOOLS_TIME_LIMIT_SECONDS=2`
@@ -128,10 +131,10 @@ run.bat
 | Health & Auth | `GET /api/health`, `GET /api/auth/me` |
 | Simulation & State | `GET /api/state`, `POST /api/reset`, `POST /api/sim/tick`, `POST /api/settings/no-sensor` |
 | Disruptions & Judge Mode | `POST /api/events/delay-truck2`, `delay-vehicle`, `breakdown-vehicle`, `temp-spike`, `cold-room-failure`, `judge-mode`, `replan` |
-| Planning & Approval | `GET /api/plan`, `POST /api/plan/approve`, `POST /api/plan/reject` |
-| Warehouses & Data | `GET /api/warehouses`, `POST /api/warehouses/update`, `GET /api/crops`, `GET /api/events`, `POST /api/batches`, `vehicles`, `farms` |
+| Planning & Approval | `GET /api/plan`, `GET /api/plan/driver-pdf`, `POST /api/plan/approve`, `POST /api/plan/reject` |
+| Warehouses & Data | `GET /api/warehouses`, `POST /api/warehouses/update`, `GET /api/crops`, `GET /api/events`, `POST /api/batches`, `DELETE /api/batches/{batch_code}`, `POST /api/vehicles`, `POST /api/farms` |
 | Comparison & Benchmark | `GET /api/compare`, `POST /api/benchmark/run`, `GET /api/benchmark/latest` |
-| Agents, Voice & SMS | `POST /api/agent/command`, `GET /api/agent/runs`, `GET /api/agent/runs/{run_id}`, `POST /api/voice/transcribe`, `GET /api/sms-preview/{batch_code}` |
+| Agents, Voice & Dispatch | `POST /api/agent/command`, `POST /api/agent/live`, `GET /api/agent/runs`, `GET /api/agent/runs/{run_id}`, `POST /api/voice/transcribe`, `POST /api/voice/speak`, `POST /api/dispatch/telegram/{vehicle_code}`, `GET /api/sms-preview/{batch_code}` |
 
 ---
 
@@ -152,7 +155,7 @@ backend\.venv\Scripts\python.exe -m pytest backend\tests -v
 backend\.venv\Scripts\python.exe -m app.cli_compare
 ```
 
-All **33 / 33** automated pytest tests cover shelf-life physics, capacity constraints, unique batch assignment, seed determinism, completed-stop preservation on re-plan, strict approval gating, and 15 EN/HI/Hinglish agent command routing tests.
+All **34 / 34** automated pytest tests cover shelf-life physics, capacity constraints, unique batch assignment, seed determinism, completed-stop preservation on re-plan, strict approval gating, inventory/trip editing commands, and 15 EN/HI/Hinglish agent command routing tests.
 
 ---
 
@@ -183,29 +186,36 @@ Fresh_route/
 │   │   ├── database.py      # SQLAlchemy engine & SQLite WAL/busy_timeout
 │   │   ├── main.py          # FastAPI routes & static frontend serving
 │   │   ├── models.py        # 11-table relational schema w/ FKs
+│   │   ├── pdf_export.py    # Pure-Python A4 Driver Trip Sheet PDF generator
 │   │   ├── planner.py       # OR-Tools PDP + rescue + Last Safe Action + ₹ saved
 │   │   ├── schemas.py       # Pydantic API models
 │   │   ├── seed.py          # Indore farms, 7 crops, 4 vehicles, 18 batches
 │   │   ├── shelf_life.py    # Q10 + chilling-limit physics + weather band
 │   │   ├── simulation.py    # Live sim, shocks, Judge Mode, approval gate
+│   │   ├── telegram_dispatch.py # Telegram Bot API driver PDF + route push
 │   │   ├── travel.py        # Distance × 1.3 / speed + traffic noise
 │   │   └── voice.py         # faster-whisper STT fallback
-│   ├── tests/               # 33 pytest checks
+│   ├── tests/               # 34 pytest checks
 │   ├── requirements.txt     # Lean Vercel serverless deps
 │   └── requirements-local.txt # Full local stack (OR-Tools, CrewAI, Whisper)
 ├── frontend/
 │   └── src/
 │       ├── components/
-│       │   ├── AgentRoom.tsx        # 5 animated robot agents + command bar
-│       │   ├── AuthGate.tsx         # Supabase Login / Sign Up + Guest mode
-│       │   ├── CompareView.tsx      # Strategy attribution + 50-run benchmark
-│       │   ├── ControlTower.tsx     # Main KPIs, disruptions, crates, inspector
-│       │   ├── GoogleMapCanvas.tsx  # Google Maps Platform AdvancedMarker view
-│       │   ├── LivingWorldMap.tsx   # Animated SVG Indore corridor & warehouse
-│       │   ├── MapCanvas.tsx        # Google Maps / Leaflet wrapper
-│       │   ├── PlanView.tsx         # Timelines, capacity, ₹ saved table
-│       │   ├── VoiceBar.tsx         # Push-to-talk & Indian female TTS hook
-│       │   └── WarehouseView.tsx    # Rau Cold Store sliders & compat matrix
+│       │   ├── AgentRoom.tsx             # 3-agent Copilot panel + trace
+│       │   ├── AuthGate.tsx              # Supabase Login / Sign Up + Guest mode
+│       │   ├── CompareView.tsx           # Strategy attribution + 50-run benchmark
+│       │   ├── ControlTower.tsx          # Main KPIs, disruptions, crates, inspector
+│       │   ├── FloatingTruckChatbot.tsx  # Bottom-right mini-truck Copilot trigger
+│       │   ├── GoogleMapCanvas.tsx       # Google Maps Platform AdvancedMarker view
+│       │   ├── LiveVoiceAgentModal.tsx   # Hands-free real-time Live Voice Agent
+│       │   ├── LivingWorldMap.tsx        # Animated SVG Indore corridor & warehouse
+│       │   ├── ManualFleetPlanner.tsx    # Bottom Plan-tab truck & trip planner
+│       │   ├── ManualInventoryPlanner.tsx # Bottom Warehouses-tab batch planner
+│       │   ├── MapCanvas.tsx             # Google Maps / Leaflet wrapper
+│       │   ├── PlanView.tsx              # Truck filter, Driver PDF, timelines, ₹ saved
+│       │   ├── TruckRouteMap.tsx         # Per-truck Google Maps / Leaflet route map
+│       │   ├── VoiceBar.tsx              # Gemini neural TTS + Web Speech fallback
+│       │   └── WarehouseView.tsx         # Rau Cold Store status & compat matrix
 │       ├── lib/supabase.ts          # Supabase browser client
 │       ├── App.tsx                  # Bright header, tabs, playback, modals
 │       └── api.ts / types.ts        # Typed API client & formatters

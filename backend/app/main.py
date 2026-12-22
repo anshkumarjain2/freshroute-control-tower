@@ -7,17 +7,19 @@ Agent Room event stream, and local faster-whisper speech transcription fallback.
 from __future__ import annotations
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
-from app.agents.flow import orchestrator, serialize_agent_run
+from app.agents.flow import handle_live_voice_query, orchestrator, serialize_agent_run
 from app.agents.tools import (
+    tool_remove_inventory_batch,
     tool_upsert_batch,
     tool_upsert_farm,
     tool_upsert_vehicle,
@@ -26,6 +28,8 @@ from app.benchmark import run_benchmark, serialize_benchmark
 from app.config import configure_logging, settings
 from app.database import SessionLocal, get_db, init_db
 from app.models import AgentRun, Batch, BenchmarkRun, Crop, Event, Location, Vehicle
+from app.pdf_export import build_driver_trip_pdf
+from app.telegram_dispatch import send_driver_telegram
 from app.schemas import (
     AgentCommandRequest,
     BenchmarkRequest,
@@ -41,6 +45,7 @@ from app.schemas import (
     UpsertBatchRequest,
     UpsertFarmRequest,
     UpsertVehicleRequest,
+    VoiceSpeakRequest,
     WarehouseUpdateRequest,
 )
 from app.seed import _crop_to_params
@@ -216,7 +221,24 @@ def manual_replan(db: Session = Depends(get_db)):
 @app.post("/api/plan/approve")
 def approve_plan(req: PlanApprovalRequest = PlanApprovalRequest(), db: Session = Depends(get_db)):
     try:
-        return sim_manager.approve_proposed_plan(db, plan_id=req.plan_id)
+        state = sim_manager.approve_proposed_plan(db, plan_id=req.plan_id)
+        if not os.getenv("PYTEST_CURRENT_TEST") and settings.telegram_bot_token.strip() and state.get("active_plan"):
+            import json as _json
+            active_plan = state["active_plan"]
+            try:
+                configured_chats = _json.loads(settings.telegram_driver_chats_json or "{}")
+            except Exception:
+                configured_chats = {}
+            # Only auto-dispatch to trucks explicitly mapped in TELEGRAM_DRIVER_CHATS (avoids spamming default chat)
+            truck_codes = sorted(
+                {s["vehicle_code"] for s in active_plan.get("stops", []) if s["vehicle_code"] in configured_chats}
+            )
+            for v_code in truck_codes:
+                try:
+                    send_driver_telegram(active_plan, v_code)
+                except Exception as tg_exc:
+                    logger.warning("Auto Telegram dispatch skipped for %s: %s", v_code, tg_exc)
+        return state
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -237,6 +259,14 @@ def upsert_batch(req: UpsertBatchRequest, db: Session = Depends(get_db)):
     if "error" in res:
         raise HTTPException(status_code=400, detail=res["error"])
     return res
+
+
+@app.delete("/api/batches/{batch_code}")
+def delete_batch(batch_code: str, db: Session = Depends(get_db)):
+    res = tool_remove_inventory_batch(db, batch_code)
+    if "error" in res:
+        raise HTTPException(status_code=404, detail=res["error"])
+    return {"deleted": batch_code, "state": sim_manager.get_state(db)}
 
 
 @app.post("/api/vehicles")
@@ -260,6 +290,25 @@ def upsert_farm(req: UpsertFarmRequest, db: Session = Depends(get_db)):
 @app.get("/api/plan")
 def get_plan(db: Session = Depends(get_db)):
     return sim_manager.get_plan_view(db)
+
+
+@app.get("/api/plan/driver-pdf")
+def download_driver_pdf(vehicle_code: str | None = None, db: Session = Depends(get_db)):
+    pv = sim_manager.get_plan_view(db)
+    plan = pv.get("proposed") or pv.get("current")
+    if not plan:
+        raise HTTPException(status_code=404, detail="No plan available")
+    pdf_bytes = build_driver_trip_pdf(plan, vehicle_code=vehicle_code)
+    fname = (
+        f"FreshRoute_{vehicle_code.upper()}_Trip_Sheet.pdf"
+        if vehicle_code and vehicle_code.upper() != "ALL"
+        else "FreshRoute_All_Trucks_Trip_Sheet.pdf"
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @app.get("/api/warehouses")
@@ -355,7 +404,15 @@ def agent_command(req: AgentCommandRequest, db: Session = Depends(get_db)):
         trigger_type=req.trigger_type,
         stub_llm=req.stub_llm,
         run_async=req.run_async,
+        preferred_language=req.preferred_language,
     )
+    res["state"] = sim_manager.get_state(db)
+    return res
+
+
+@app.post("/api/agent/live")
+def agent_live(req: AgentCommandRequest, db: Session = Depends(get_db)):
+    res = handle_live_voice_query(db=db, text=req.text, preferred_language=req.preferred_language)
     res["state"] = sim_manager.get_state(db)
     return res
 
@@ -393,7 +450,64 @@ async def voice_transcribe(
         ) from exc
 
 
+@app.post("/api/voice/speak")
+def voice_speak(req: VoiceSpeakRequest):
+    """Synthesize warm, realistic female speech via Gemini 2.5 Flash Preview TTS."""
+    if not settings.llm_configured:
+        raise HTTPException(status_code=503, detail="Gemini API key not configured for TTS")
+    import base64
+    import io
+    import wave
+    import httpx
+
+    want_hi = req.language.lower().startswith("hi")
+    style = (
+        "Read this in a very sweet, warm, gentle, friendly Indian female voice in natural Hindi: "
+        if want_hi
+        else "Read this in a very sweet, warm, gentle, friendly Indian female voice: "
+    )
+    try:
+        resp = httpx.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={settings.gemini_api_key}",
+            json={
+                "contents": [{"parts": [{"text": f"{style}{req.text}"}]}],
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Aoede"}}
+                    },
+                },
+            },
+            timeout=15.0,
+        )
+        resp.raise_for_status()
+        inline = resp.json()["candidates"][0]["content"]["parts"][0]["inlineData"]
+        pcm_bytes = base64.b64decode(inline["data"])
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(24000)
+            wf.writeframes(pcm_bytes)
+        return Response(content=buf.getvalue(), media_type="audio/wav")
+    except Exception as exc:
+        logger.warning("Gemini TTS failed: %s", exc)
+        raise HTTPException(status_code=502, detail=f"TTS unavailable: {exc}") from exc
+
+
 # ----------------------- FARMER SMS PREVIEW -----------------------
+
+@app.post("/api/dispatch/telegram/{vehicle_code}")
+def dispatch_telegram(vehicle_code: str, chat_id: str | None = None, db: Session = Depends(get_db)):
+    pv = sim_manager.get_plan_view(db)
+    plan = pv.get("proposed") or pv.get("current")
+    if not plan:
+        raise HTTPException(status_code=404, detail="No plan available")
+    res = send_driver_telegram(plan, vehicle_code.upper(), chat_id=chat_id)
+    if "error" in res:
+        raise HTTPException(status_code=400, detail=res["error"])
+    return res
+
 
 @app.get("/api/sms-preview/{batch_code}")
 def farmer_sms_preview(batch_code: str, db: Session = Depends(get_db)):

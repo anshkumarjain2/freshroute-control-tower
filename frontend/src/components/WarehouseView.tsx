@@ -1,8 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  RefreshCw,
   Snowflake,
   Thermometer,
   Warehouse,
@@ -49,17 +48,8 @@ const STATUS_BADGE: Record<WarehouseCompatItem['status'], { label: string; cls: 
 
 export const WarehouseView: React.FC<WarehouseViewProps> = ({
   data,
-  busy,
-  onUpdate,
 }) => {
   const wh = data?.warehouses[0] || null;
-  const [setTemp, setSetTemp] = useState<number>(wh?.set_temp_c ?? 3.5);
-
-  useEffect(() => {
-    if (wh) {
-      setSetTemp(wh.set_temp_c);
-    }
-  }, [wh?.set_temp_c]);
 
   if (!data || !wh) {
     return <div className="py-12 text-center text-ink-muted">Loading warehouse data...</div>;
@@ -75,7 +65,7 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
       {/* Header Summary */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div
-          className={`rounded-xl border p-5 shadow-sm lg:col-span-7 ${
+          className={`rounded-xl border p-5 shadow-sm lg:col-span-12 ${
             wh.failed ? 'border-danger bg-danger-container/35' : 'border-primary/40 bg-surface-lowest'
           }`}
         >
@@ -167,72 +157,6 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
               <span className="flex items-center gap-1">
                 <AlertTriangle className="h-3.5 w-3.5 text-outline" /> {ethBlocked} ethylene-blocked
               </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Warehouse Chamber Controls */}
-        <div className="rounded-xl border border-outline-soft bg-surface-lowest p-5 shadow-sm lg:col-span-5">
-          <div className="flex items-center gap-2 font-headline text-base font-bold text-ink">
-            <Thermometer className="h-4 w-4 text-primary" />
-            Cold Store Temperature Control
-          </div>
-          <p className="mt-1 text-xs text-ink-muted">
-            Adjust chamber temperature (e.g., 13°C unlocks Banana/Tomato/Potato storage within {wh.capacity_kg.toFixed(0)} kg physical capacity) and propose a new plan.
-          </p>
-
-          <div className="mt-4 space-y-4">
-            <div>
-              <div className="flex justify-between text-xs font-bold text-ink">
-                <span>Set Temperature (°C)</span>
-                <span className="tabular-nums text-primary">{setTemp.toFixed(1)}°C</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={18}
-                step={0.5}
-                value={setTemp}
-                onChange={(e) => setSetTemp(Number(e.target.value))}
-                className="mt-1.5 w-full accent-primary"
-              />
-              <div className="flex justify-between text-[10px] font-semibold text-ink-muted">
-                <span>0°C (Greens)</span>
-                <span>10°C (Tomato)</span>
-                <span>13°C+ (Banana)</span>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-2 pt-1">
-              <button
-                disabled={busy}
-                onClick={() =>
-                  onUpdate({
-                    location_code: wh.code,
-                    cold_temp_c: setTemp,
-                  })
-                }
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:opacity-95 disabled:opacity-50"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                Apply &amp; Propose Re-plan
-              </button>
-
-              {wh.failed && (
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    onUpdate({
-                      location_code: wh.code,
-                      restore: true,
-                    })
-                  }
-                  className="flex items-center gap-1.5 rounded-lg bg-safe px-4 py-2 text-xs font-extrabold text-on-safe hover:opacity-95 disabled:opacity-50"
-                >
-                  <Snowflake className="h-3.5 w-3.5" />
-                  Restore Compressor
-                </button>
-              )}
             </div>
           </div>
         </div>

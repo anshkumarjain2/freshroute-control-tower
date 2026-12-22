@@ -73,6 +73,32 @@ export const api = {
     apiFetch<AppState>('/api/events/replan', {
       method: 'POST',
     }),
+  upsertBatch: (payload: {
+    code: string;
+    crop_code: string;
+    origin_code: string;
+    weight_kg: number;
+    harvest_age_hours: number;
+  }) =>
+    apiFetch<{ created?: string; updated?: string; state: AppState }>('/api/batches', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteBatch: (batchCode: string) =>
+    apiFetch<{ deleted: string; state: AppState }>(`/api/batches/${encodeURIComponent(batchCode)}`, {
+      method: 'DELETE',
+    }),
+  upsertVehicle: (payload: {
+    code: string;
+    name: string;
+    vehicle_type: 'refrigerated' | 'open';
+    capacity_kg: number;
+    avg_speed_kmh: number;
+  }) =>
+    apiFetch<{ created?: string; updated?: string; state: AppState }>('/api/vehicles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   approvePlan: (plan_id?: number) =>
     apiFetch<AppState>('/api/plan/approve', {
       method: 'POST',
@@ -83,12 +109,36 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ plan_id: plan_id ?? null }),
     }),
-  sendAgentCommand: (text: string, trigger_type: 'command' | 'voice' = 'command') =>
+  sendAgentCommand: (
+    text: string,
+    trigger_type: 'command' | 'voice' = 'command',
+    preferred_language?: 'auto' | 'en' | 'hi'
+  ) =>
     apiFetch<AgentCommandResponse>('/api/agent/command', {
       method: 'POST',
-      body: JSON.stringify({ text, trigger_type, run_async: true }),
+      body: JSON.stringify({ text, trigger_type, preferred_language, run_async: true }),
+    }),
+  sendLiveAgentQuery: (text: string, preferred_language: 'en' | 'hi' = 'en') =>
+    apiFetch<{
+      reply: string;
+      language: string;
+      model_used: string;
+      tool_executed: string | null;
+      state: AppState;
+    }>('/api/agent/live', {
+      method: 'POST',
+      body: JSON.stringify({ text, trigger_type: 'voice', preferred_language, run_async: false }),
     }),
   getAgentRuns: (limit = 10) => apiFetch<AgentRunItem[]>(`/api/agent/runs?limit=${limit}`),
+  speakAudio: async (text: string, language: string): Promise<Blob> => {
+    const res = await fetch('/api/voice/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, language }),
+    });
+    if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+    return res.blob();
+  },
   transcribeAudio: async (blob: Blob, language: string) => {
     const fd = new FormData();
     fd.append('audio', blob, 'recording.webm');
@@ -118,6 +168,13 @@ export const api = {
       body: JSON.stringify({ num_scenarios, base_seed, weather_mode }),
     }),
   getSmsPreview: (batchCode: string) => apiFetch<SmsPreview>(`/api/sms-preview/${batchCode}`),
+  dispatchTelegram: (vehicleCode: string, chatId?: string) =>
+    apiFetch<{ sent: boolean; vehicle_code: string; chat_id: string }>(
+      `/api/dispatch/telegram/${encodeURIComponent(vehicleCode)}${
+        chatId ? `?chat_id=${encodeURIComponent(chatId)}` : ''
+      }`,
+      { method: 'POST' }
+    ),
 };
 
 export function fmtINR(val: number | null | undefined): string {
