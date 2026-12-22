@@ -4,11 +4,11 @@ import {
   CheckCircle2,
   Clock,
   Flame,
+  Globe,
   Map as MapIcon,
   MessageSquare,
   Scale,
   Snowflake,
-  Sparkles,
   Thermometer,
   Truck,
   X,
@@ -188,10 +188,6 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
   const kpi = state.kpi_summary;
   const savedPct =
     kpi.fifo_loss_inr > 0 ? Math.round((kpi.saved_vs_fifo_inr / kpi.fifo_loss_inr) * 100) : 0;
-
-  const rescuedCount =
-    (state.active_plan?.cold_store_batches.length ?? 0) +
-    (state.active_plan?.secondary_rescued_batches.length ?? 0);
 
   return (
     <div className="space-y-3.5">
@@ -412,32 +408,47 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
           className="flex flex-col gap-2.5 rounded-xl border border-outline-soft bg-surface-lowest p-3.5 shadow-sm lg:col-span-8"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-headline text-lg font-bold leading-none text-ink">
-                Indore produce run — {mapMode === 'living' ? 'Live corridor' : 'Real map'}
-              </h2>
-              <span className="inline-flex items-center gap-1 rounded-full bg-primary-container px-2.5 py-0.5 text-[11px] font-bold text-on-primary-container">
-                <Sparkles className="h-3 w-3" />
-                Plan v{state.plan_version} · {rescuedCount} rescued
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#dce5dc] bg-[#EAF4E4] text-[#08634b]">
+                <MapIcon className="h-4 w-4" />
               </span>
-              {state.cold_room_failed && (
-                <span className="rounded-full bg-danger px-2.5 py-0.5 text-[11px] font-extrabold text-on-danger">
-                  COLD ROOM OUTAGE
-                </span>
-              )}
+              <div>
+                <h2 className="font-headline text-lg font-bold leading-none text-ink">
+                  Distribution Network
+                </h2>
+                <p className="mt-0.5 text-xs text-ink-muted">
+                  Indore district · 6 farms, 4 destinations · Plan v{state.plan_version}
+                  {state.cold_room_failed && (
+                    <span className="ml-2 font-extrabold text-danger">· COLD ROOM OUTAGE</span>
+                  )}
+                </p>
+              </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <span className="hidden text-[11px] text-ink-muted sm:inline">
-                Click any truck, farm, cold store, or mandi to inspect
-              </span>
+            <div className="flex items-center rounded-xl border border-outline-soft bg-surface-low p-1 text-xs font-bold">
               <button
                 type="button"
-                onClick={() => setMapMode((m) => (m === 'living' ? 'real' : 'living'))}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-outline-soft bg-surface-low px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-mid"
+                onClick={() => setMapMode('living')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                  mapMode === 'living'
+                    ? 'bg-surface-lowest text-ink shadow-sm'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
               >
-                <MapIcon className="h-3.5 w-3.5 text-primary" />
-                {mapMode === 'living' ? 'Real Map (Google / OSM)' : 'Animated SVG World'}
+                <MapIcon className="h-3.5 w-3.5" />
+                Living World
+              </button>
+              <button
+                type="button"
+                onClick={() => setMapMode('real')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                  mapMode === 'real'
+                    ? 'bg-surface-lowest text-ink shadow-sm'
+                    : 'text-ink-muted hover:text-ink'
+                }`}
+              >
+                <Globe className="h-3.5 w-3.5" />
+                Real Map
               </button>
             </div>
           </div>
