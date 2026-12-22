@@ -6,8 +6,8 @@ import {
   Flame,
   Map as MapIcon,
   MessageSquare,
-  Mic,
-  MicOff,
+  PackagePlus,
+  Plus,
   Scale,
   Snowflake,
   Sparkles,
@@ -58,6 +58,8 @@ interface ControlTowerProps {
   onToggleNoSensor: (enabled: boolean) => void;
   onSpeedupApplied: (nextState: AppState) => void;
   speedupRequest: { vehicle_code?: string | null; batch_code?: string | null; nonce: number } | null;
+  onOpenAddTruck: () => void;
+  onOpenAddMaterial: () => void;
 }
 
 function ProduceCrateFace({ risk }: { risk: 'green' | 'amber' | 'red' }) {
@@ -122,6 +124,8 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
   onToggleNoSensor,
   onSpeedupApplied,
   speedupRequest,
+  onOpenAddTruck,
+  onOpenAddMaterial,
 }) => {
   const [mapMode, setMapMode] = useState<'living' | 'real'>('living');
   const [smsModal, setSmsModal] = useState<SmsPreview | null>(null);
@@ -233,92 +237,67 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* ROW 1: Key Numbers (8) + Mic & Live Caption (4) */}
-      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-        <section
-          aria-label="Key numbers"
-          className="grid grid-cols-2 items-center gap-3 rounded-xl border border-outline-soft bg-surface-lowest px-4 py-3 shadow-sm sm:grid-cols-4 lg:col-span-8"
-        >
-          <div className="flex items-center gap-2.5 border-r border-outline-soft/70 pr-2">
-            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-danger/50 bg-danger-container text-on-danger-container">
-              <AlertCircle className="h-5 w-5" />
-            </span>
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">At risk</p>
-              <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-ink">
-                {atRiskCount}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 border-r-0 pr-2 sm:border-r sm:border-outline-soft/70">
-            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-safe/40 bg-safe-container text-on-safe-container">
-              <CheckCircle2 className="h-5 w-5" />
-            </span>
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Fresh</p>
-              <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-ink">
-                {savedCount}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 border-r border-outline-soft/70 pr-2">
-            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-warning bg-warning-container text-on-warning-container">
-              <Clock className="h-5 w-5" />
-            </span>
-            <div>
-              <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Late trucks</p>
-              <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-ink">
-                {lateTruckCount}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-col justify-center">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Active fleet</p>
-            <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-primary">
-              {state.vehicles.length} / {state.batches.length}
-            </p>
-            <p className="tabular-nums mt-0.5 text-[11px] text-ink-muted">
-              Loss {fmtINR(kpi.freshroute_loss_inr)} · {savedPct >= 0 ? `Saved ${savedPct}%` : `${Math.abs(savedPct)}% higher`}
+      {/* ROW 1: Full-width Key Numbers Strip (Mic/Chat moved to floating bottom-right Truck icon) */}
+      <section
+        aria-label="Key numbers"
+        className="grid grid-cols-2 items-center gap-3 rounded-xl border border-outline-soft bg-surface-lowest px-4 py-3 shadow-sm sm:grid-cols-4 lg:grid-cols-5"
+      >
+        <div className="flex items-center gap-2.5 border-r border-outline-soft/70 pr-2">
+          <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-danger/50 bg-danger-container text-on-danger-container">
+            <AlertCircle className="h-5 w-5" />
+          </span>
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">At risk</p>
+            <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-ink">
+              {atRiskCount}
             </p>
           </div>
-        </section>
+        </div>
 
-        {/* Mic & Live Caption Bar */}
-        <section
-          aria-label="Mic and captions"
-          className="flex items-center gap-3 rounded-xl border border-outline-soft bg-surface-lowest px-4 py-3 shadow-sm lg:col-span-4"
-        >
-          <button
-            type="button"
-            onMouseDown={() => {
-              onStopSpeaking();
-              onStartTalk();
-            }}
-            onMouseUp={onStopTalk}
-            onMouseLeave={() => {
-              if (listening) onStopTalk();
-            }}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3.5 py-2.5 text-xs font-extrabold transition ${
-              listening ? 'animate-pulse bg-danger text-on-danger' : 'bg-primary text-on-primary hover:opacity-95'
-            }`}
-          >
-            {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-            {listening ? 'Listening...' : 'Speak'}
-          </button>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-bold text-ink">
-              {caption || `Ambient ${state.ambient_temp_c.toFixed(1)}°C · Cold Store ${state.cold_room_temp_c.toFixed(1)}°C`}
-            </p>
-            <p className="truncate text-[11px] text-ink-muted">
-              Saved vs FIFO: <strong className="text-safe">{fmtINR(kpi.saved_vs_fifo_inr)}</strong> · Safe:{' '}
-              <strong>{kpi.freshroute_safe_pct.toFixed(1)}%</strong> · Plan v{state.plan_version}
+        <div className="flex items-center gap-2.5 border-r-0 pr-2 sm:border-r sm:border-outline-soft/70">
+          <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-safe/40 bg-safe-container text-on-safe-container">
+            <CheckCircle2 className="h-5 w-5" />
+          </span>
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Fresh</p>
+            <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-ink">
+              {savedCount}
             </p>
           </div>
-        </section>
-      </div>
+        </div>
+
+        <div className="flex items-center gap-2.5 border-r border-outline-soft/70 pr-2">
+          <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-warning bg-warning-container text-on-warning-container">
+            <Clock className="h-5 w-5" />
+          </span>
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Late trucks</p>
+            <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-ink">
+              {lateTruckCount}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col justify-center border-r-0 pr-2 lg:border-r lg:border-outline-soft/70">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Active fleet</p>
+          <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-primary">
+            {state.vehicles.length} / {state.batches.length}
+          </p>
+          <p className="tabular-nums mt-0.5 text-[11px] text-ink-muted">
+            {state.vehicles.length} trucks · {state.batches.length} batches
+          </p>
+        </div>
+
+        <div className="col-span-2 flex flex-col justify-center sm:col-span-4 lg:col-span-1">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Saved vs FIFO</p>
+          <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-safe">
+            {fmtINR(kpi.saved_vs_fifo_inr)}
+          </p>
+          <p className="tabular-nums mt-0.5 text-[11px] text-ink-muted">
+            {savedPct >= 0 ? `${savedPct}% less loss` : `${Math.abs(savedPct)}% higher`} · {state.ambient_temp_c.toFixed(0)}°C / Cold {state.cold_room_temp_c.toFixed(1)}°C
+          </p>
+        </div>
+      </section>
 
       {/* Separate "Simulate a problem" panel (disruptions & Judge Mode) */}
       <section
@@ -532,7 +511,22 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
             />
           )}
 
-          {/* 4 Live Fleet Mini Cards with "Speed up delivery" button on EVERY truck */}
+          {/* Fleet Header + Add Truck button */}
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-ink-muted">
+              Fleet ({state.vehicles.length} trucks)
+            </span>
+            <button
+              type="button"
+              onClick={onOpenAddTruck}
+              className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary-container/40 px-2.5 py-1 text-[11px] font-extrabold text-primary hover:bg-primary hover:text-on-primary"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add truck
+            </button>
+          </div>
+
+          {/* 4+ Live Fleet Mini Cards with "Speed up delivery" button on EVERY truck */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             {state.vehicles.map((v) => {
               const delayed = v.delay_minutes > 0 || v.status === 'delayed' || v.status === 'breakdown';
@@ -598,16 +592,23 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
           aria-label="Batches by risk"
           className="flex max-h-[530px] flex-col rounded-xl border border-outline-soft bg-surface-lowest p-3.5 shadow-sm lg:col-span-4"
         >
-          <div className="flex items-center justify-between border-b border-outline-soft/70 pb-2">
+          <div className="flex items-center justify-between gap-2 border-b border-outline-soft/70 pb-2">
             <div>
               <h2 className="font-headline text-lg font-bold leading-none text-ink">
                 Batches by risk ({state.batches.length})
               </h2>
               <p className="mt-0.5 text-[11px] text-ink-muted">Fresh / Sweating / Wilted · sorted by urgency</p>
             </div>
-            <span className="tabular-nums rounded-full bg-surface-low px-2 py-0.5 text-[11px] font-bold text-ink-muted">
-              {state.clock_label}
-            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onOpenAddMaterial}
+                className="inline-flex items-center gap-1 rounded-lg border border-safe/40 bg-safe-container px-2 py-1 text-[11px] font-extrabold text-on-safe-container hover:bg-safe hover:text-on-safe"
+              >
+                <PackagePlus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </div>
           </div>
 
           <div className="mt-2 flex-1 divide-y divide-outline-soft/60 overflow-y-auto pr-1">
@@ -813,7 +814,7 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
       {inspector && (
         <aside
           aria-live="polite"
-          className="fixed bottom-4 right-4 z-[1500] w-80 rounded-xl border-2 border-primary bg-surface-lowest p-4 shadow-xl"
+          className="fixed bottom-5 right-24 z-[1500] w-80 rounded-xl border-2 border-primary bg-surface-lowest p-4 shadow-xl"
         >
           <div className="mb-1.5 flex items-start justify-between gap-2">
             <div>

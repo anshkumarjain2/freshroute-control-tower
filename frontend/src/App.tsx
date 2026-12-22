@@ -33,6 +33,8 @@ import { PlanView } from './components/PlanView';
 import { WarehouseView } from './components/WarehouseView';
 import { CompareView } from './components/CompareView';
 import { useVoiceAssistant } from './components/VoiceBar';
+import { TruckChatWidget, type ChatMessage } from './components/TruckChatWidget';
+import { AddMaterialModal, AddTruckModal } from './components/AddAssetModals';
 
 type TabKey = 'tower' | 'plan' | 'warehouses' | 'compare';
 
@@ -62,6 +64,9 @@ export default function App() {
     batch_code?: string | null;
     nonce: number;
   } | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [showAddTruck, setShowAddTruck] = useState(false);
+  const [showAddMaterial, setShowAddMaterial] = useState(false);
 
   const warnedRef = useRef<Set<string>>(new Set());
 
@@ -156,9 +161,27 @@ export default function App() {
   const handleAgentCommand = useCallback(async (text: string, trigger: 'command' | 'voice' = 'command') => {
     setAgentSending(true);
     setError(null);
+    setChatMessages((prev) => [
+      ...prev,
+      {
+        id: `u-${Date.now()}-${Math.random()}`,
+        sender: 'user',
+        text,
+        meta: trigger === 'voice' ? 'Voice' : 'Typed',
+      },
+    ]);
     try {
       const res = await api.sendAgentCommand(text, trigger);
       setState(res.state);
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}-${Math.random()}`,
+          sender: 'assistant',
+          text: res.reply,
+          meta: `${res.route_taken} · ${res.tool_name || 'reply'}`,
+        },
+      ]);
       if (res.needs_confirmation && res.pending_tool === 'reset_demo') {
         setConfirmReset(true);
       }
@@ -263,6 +286,66 @@ export default function App() {
       setRuns(rns);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Action failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddTruck = async (payload: {
+    code: string;
+    name: string;
+    vehicle_type: 'refrigerated' | 'open';
+    capacity_kg: number;
+    avg_speed_kmh: number;
+  }) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.upsertVehicle(payload);
+      setState(res.state);
+      const [p, wh, c] = await Promise.all([api.getPlan(), api.getWarehouses(), api.getCompare()]);
+      setPlanView(p);
+      setWarehouses(wh);
+      setCompare(c);
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `a-trk-${Date.now()}`,
+          sender: 'assistant',
+          text: `Added ${payload.name} (${payload.code}, ${payload.capacity_kg} kg, ${payload.avg_speed_kmh} km/h limit). It is now available in the fleet and Speed-Up engine.`,
+          meta: 'Fleet updated',
+        },
+      ]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddMaterial = async (payload: {
+    code: string;
+    crop_code: string;
+    origin_code: string;
+    weight_kg: number;
+    harvest_age_hours: number;
+  }) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.upsertBatch(payload);
+      setState(res.state);
+      const [p, wh, c] = await Promise.all([api.getPlan(), api.getWarehouses(), api.getCompare()]);
+      setPlanView(p);
+      setWarehouses(wh);
+      setCompare(c);
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `a-bat-${Date.now()}`,
+          sender: 'assistant',
+          text: `Added material batch ${payload.code} (${payload.weight_kg} kg ${payload.crop_code}) at ${payload.origin_code}. Checked by Q10 shelf-life & Warehouse compatibility matrix.`,
+          meta: 'Material added',
+        },
+      ]);
     } finally {
       setBusy(false);
     }
@@ -545,6 +628,8 @@ export default function App() {
               );
             }}
             speedupRequest={speedupRequest}
+            onOpenAddTruck={() => setShowAddTruck(true)}
+            onOpenAddMaterial={() => setShowAddMaterial(true)}
           />
         ) : tab === 'plan' ? (
           <PlanView
@@ -559,6 +644,7 @@ export default function App() {
             busy={busy}
             onUpdate={(payload) => void handleWarehouseUpdate(payload)}
             onTriggerFailure={() => void handleAgentCommand('Cold room failure', 'command')}
+            onOpenAddMaterial={() => setShowAddMaterial(true)}
           />
         ) : (
           <CompareView
@@ -569,6 +655,56 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Global Floating Mini Truck Chatbot + Agent + Voice Assistant (Bottom-Right) */}
+      {state && (
+        <TruckChatWidget
+          runs={runs}
+          messages={chatMessages}
+          llmConfigured={Boolean(state.llm_configured)}
+          llmModel={state.llm_model || 'gemini/gemini-3.6-flash'}
+          proposedPlan={state.proposed_plan}
+          activePlan={state.active_plan}
+          sending={agentSending}
+          caption={voice.caption}
+          listening={voice.listening}
+          voiceLang={voice.voiceLang}
+          muted={voice.muted}
+          onToggleLang={voice.toggleLang}
+          onToggleMute={voice.toggleMute}
+          onStartTalk={voice.startTalk}
+          onStopTalk={voice.stopTalk}
+          onStopSpeaking={voice.stopSpeaking}
+          onSendCommand={(text) => void handleAgentCommand(text, 'command')}
+          onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
+          onRejectPlan={() => void handleAction(() => api.rejectPlan(state.proposed_plan?.id))}
+          onOpenAddTruck={() => setShowAddTruck(true)}
+          onOpenAddMaterial={() => setShowAddMaterial(true)}
+        />
+      )}
+
+      {/* Add Truck Modal */}
+      {showAddTruck && state && (
+        <AddTruckModal
+          existingCount={state.vehicles.length}
+          busy={busy}
+          onSubmit={handleAddTruck}
+          onClose={() => setShowAddTruck(false)}
+        />
+      )}
+
+      {/* Add Warehouse Material / Batch Modal */}
+      {showAddMaterial && state && (
+        <AddMaterialModal
+          existingCount={state.batches.length}
+          crops={crops}
+          locations={state.locations}
+          busy={busy}
+          defaultLocationCode={tab === 'warehouses' ? 'cold_rau' : undefined}
+          onSubmit={handleAddMaterial}
+          onClose={() => setShowAddMaterial(false)}
+        />
+      )}
 
       {/* Supabase Login / Signup Modal (with Guest Demo Mode option) */}
       {(showAuthModal || (!session && !guestMode)) && (

@@ -136,6 +136,28 @@ export const api = {
       body: JSON.stringify({ num_scenarios, base_seed, weather_mode }),
     }),
   getSmsPreview: (batchCode: string) => apiFetch<SmsPreview>(`/api/sms-preview/${batchCode}`),
+  upsertVehicle: (payload: {
+    code: string;
+    name: string;
+    vehicle_type: 'refrigerated' | 'open';
+    capacity_kg: number;
+    avg_speed_kmh: number;
+  }) =>
+    apiFetch<{ created?: string; updated?: string; state: AppState }>('/api/vehicles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  upsertBatch: (payload: {
+    code: string;
+    crop_code: string;
+    origin_code: string;
+    weight_kg: number;
+    harvest_age_hours: number;
+  }) =>
+    apiFetch<{ created?: string; updated?: string; state: AppState }>('/api/batches', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
 
 export function fmtINR(val: number | null | undefined): string {

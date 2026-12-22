@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  PackagePlus,
   RefreshCw,
   Snowflake,
   Thermometer,
@@ -19,6 +20,7 @@ interface WarehouseViewProps {
     restore?: boolean;
   }) => void;
   onTriggerFailure: () => void;
+  onOpenAddMaterial: () => void;
 }
 
 const STATUS_BADGE: Record<WarehouseCompatItem['status'], { label: string; cls: string }> = {
@@ -53,6 +55,7 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
   busy,
   onUpdate,
   onTriggerFailure,
+  onOpenAddMaterial,
 }) => {
   const wh = data?.warehouses[0] || null;
   const [setTemp, setSetTemp] = useState<number>(wh?.set_temp_c ?? 3.5);
@@ -277,6 +280,15 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
               Every batch checked against {wh.name} chilling limit ({wh.effective_temp_c.toFixed(1)}°C), ethylene flags, and free capacity.
             </p>
           </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onOpenAddMaterial}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-safe px-3.5 py-2 text-xs font-extrabold text-on-safe hover:opacity-95 disabled:opacity-50"
+          >
+            <PackagePlus className="h-4 w-4" />
+            Add warehouse material
+          </button>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
