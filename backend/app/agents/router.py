@@ -173,6 +173,21 @@ def match_command(text: str) -> MatchedCommand | None:
             is_disruption=True,
         )
 
+    # 6b. Speed up delivery (EN / HI / Hinglish) — evaluates options WITHOUT auto-applying!
+    b_code_early = _extract_batch_code(raw)
+    if (
+        re.search(r"(speed\s*up|expedite|hurry|rush|deliver\s+faster|make.*faster|jaldi\s*pahunch|jaldi\s*bhej|tez\s*kar|जल्दी\s*पहुंच|जल्दी\s*भेज|तेज़\s*कर|तेज\s*कर)", lower)
+        and (re.search(r"(truck|trk|van|gaadi|gadi|ट्रक)", lower) or b_code_early)
+    ):
+        veh = _extract_truck_code(raw) if re.search(r"(truck|trk|van|gaadi|gadi|ट्रक)", lower) else None
+        return MatchedCommand(
+            tool_name="evaluate_speedup",
+            arguments={"vehicle_code": veh, "batch_code": b_code_early},
+            language=lang,
+            is_question=True,
+            agent_hint="planner",
+        )
+
     # 7. Highlight / inspect specific batch or truck
     b_code = _extract_batch_code(raw)
     if b_code and re.search(r"(detail|status|show|check|about|info|highlight|batao|dikhao|बताओ|दिखाओ|कैसा|हाल)", lower):

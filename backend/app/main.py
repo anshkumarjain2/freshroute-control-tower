@@ -36,6 +36,8 @@ from app.schemas import (
     NoSensorRequest,
     PlanApprovalRequest,
     ResetRequest,
+    SpeedupApplyRequest,
+    SpeedupEvaluateRequest,
     TempSpikeRequest,
     TickRequest,
     UpsertBatchRequest,
@@ -211,6 +213,31 @@ def toggle_no_sensor(req: NoSensorRequest, db: Session = Depends(get_db)):
 @app.post("/api/events/replan")
 def manual_replan(db: Session = Depends(get_db)):
     return sim_manager.replan_fair(db, "Manual dispatcher re-plan", auto_apply=False)
+
+
+@app.post("/api/speedup/evaluate")
+def speedup_evaluate(req: SpeedupEvaluateRequest, db: Session = Depends(get_db)):
+    try:
+        return sim_manager.evaluate_speedup(
+            db,
+            vehicle_code=req.vehicle_code,
+            batch_code=req.batch_code,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/speedup/apply")
+def speedup_apply(req: SpeedupApplyRequest, db: Session = Depends(get_db)):
+    try:
+        return sim_manager.apply_speedup(
+            db,
+            option_id=req.option_id,
+            vehicle_code=req.vehicle_code,
+            batch_code=req.batch_code,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/plan/approve")

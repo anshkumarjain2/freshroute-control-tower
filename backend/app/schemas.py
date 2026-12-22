@@ -86,3 +86,14 @@ class JudgeModeRequest(BaseModel):
 
 class NoSensorRequest(BaseModel):
     enabled: bool = True
+
+
+class SpeedupEvaluateRequest(BaseModel):
+    vehicle_code: str | None = None
+    batch_code: str | None = None
+
+
+class SpeedupApplyRequest(BaseModel):
+    option_id: str = Field(min_length=2, max_length=120)
+    vehicle_code: str | None = None
+    batch_code: str | None = None

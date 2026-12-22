@@ -57,6 +57,11 @@ export default function App() {
   const [guestMode, setGuestMode] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [animationsOff, setAnimationsOff] = useState(false);
+  const [speedupRequest, setSpeedupRequest] = useState<{
+    vehicle_code?: string | null;
+    batch_code?: string | null;
+    nonce: number;
+  } | null>(null);
 
   const warnedRef = useRef<Set<string>>(new Set());
 
@@ -164,6 +169,14 @@ export default function App() {
         if (act === 'speed' && typeof res.ui_arguments?.speed === 'number') {
           setSpeed(res.ui_arguments.speed);
         }
+      }
+      if (res.ui_control === 'open_speedup') {
+        setTab('tower');
+        setSpeedupRequest({
+          vehicle_code: (res.ui_arguments?.vehicle_code as string | null) ?? null,
+          batch_code: (res.ui_arguments?.batch_code as string | null) ?? null,
+          nonce: Date.now(),
+        });
       }
       if (res.open_screen) {
         setTab(res.open_screen);
@@ -510,6 +523,9 @@ export default function App() {
             onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
             onRejectPlan={() => void handleAction(() => api.rejectPlan(state.proposed_plan?.id))}
             onDelayTruck2={() => void handleAgentCommand('Truck 2 delayed 65 minutes', 'command')}
+            onDelayVehicle={(veh, delayMin) =>
+              void handleAgentCommand(`${veh} delayed ${delayMin} minutes`, 'command')
+            }
             onTempSpike={() => void handleAgentCommand('Temperature spike 7 degrees', 'command')}
             onColdRoomFail={() => void handleAgentCommand('Cold room failure', 'command')}
             onJudgeRun={(veh, delay, temp) =>
@@ -518,6 +534,17 @@ export default function App() {
             onToggleNoSensor={(enabled) =>
               void handleAction(() => api.setNoSensorMode(enabled))
             }
+            onSpeedupApplied={(nextState) => {
+              setState(nextState);
+              void Promise.all([api.getPlan(), api.getWarehouses(), api.getCompare()]).then(
+                ([p, wh, c]) => {
+                  setPlanView(p);
+                  setWarehouses(wh);
+                  setCompare(c);
+                }
+              );
+            }}
+            speedupRequest={speedupRequest}
           />
         ) : tab === 'plan' ? (
           <PlanView

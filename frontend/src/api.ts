@@ -8,6 +8,7 @@ import type {
   CropParamItem,
   PlanViewResponse,
   SmsPreview,
+  SpeedupEvaluateResponse,
   WarehousesResponse,
 } from './types';
 
@@ -69,6 +70,27 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),
+  manualReplan: () =>
+    apiFetch<AppState>('/api/events/replan', {
+      method: 'POST',
+    }),
+  evaluateSpeedup: (payload: { vehicle_code?: string | null; batch_code?: string | null }) =>
+    apiFetch<SpeedupEvaluateResponse>('/api/speedup/evaluate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  applySpeedup: (payload: {
+    option_id: string;
+    vehicle_code?: string | null;
+    batch_code?: string | null;
+  }) =>
+    apiFetch<{ applied: { plan_version: number; applied_option: unknown }; state: AppState }>(
+      '/api/speedup/apply',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
   approvePlan: (plan_id?: number) =>
     apiFetch<AppState>('/api/plan/approve', {
       method: 'POST',

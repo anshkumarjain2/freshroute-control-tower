@@ -412,3 +412,44 @@ export interface WarehousesResponse {
   cold_room_failed: boolean;
   warehouses: WarehouseItem[];
 }
+
+export interface SpeedupDelayImpact {
+  batch_code: string;
+  crop_name: string;
+  added_min: number;
+  new_eta_clock: string;
+}
+
+export interface SpeedupOption {
+  option_id: string;
+  strategy_type: 'urgent_first' | 'skip_low_risk' | 'extra_truck' | 'nearer_rescue';
+  title: string;
+  description: string;
+  target_batch_code: string;
+  target_crop_name: string;
+  vehicle_code: string;
+  destination_code: string;
+  destination_name: string;
+  current_eta_min: number;
+  current_eta_clock: string;
+  new_eta_min: number;
+  new_eta_clock: string;
+  minutes_saved: number;
+  spoilage_avoided_kg: number;
+  rupees_saved: number;
+  extra_time_note: string;
+  capacity_ok: boolean;
+  delay_impact: SpeedupDelayImpact[];
+}
+
+export interface SpeedupEvaluateResponse {
+  target_vehicle_code: string | null;
+  target_batch_code: string | null;
+  target_crop_name?: string;
+  current_eta_min?: number;
+  current_eta_clock?: string;
+  has_faster_option: boolean;
+  message: string;
+  reason: string;
+  options: SpeedupOption[];
+}
