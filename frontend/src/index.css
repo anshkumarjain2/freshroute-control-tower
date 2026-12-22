@@ -1,0 +1,26 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    background-color: #020617;
+    color: #f1f5f9;
+    font-feature-settings: "tnum" on, "lnum" on;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Override Leaflet container styling for seamless offline dark-mode map */
+.leaflet-container {
+  background: radial-gradient(circle at 55% 58%, #1e293b 0%, #0f172a 60%, #020617 100%) !important;
+  font-family: "Segoe UI", system-ui, sans-serif !important;
+}
+
+.freshroute-marker {
+  background: transparent !important;
+  border: none !important;
+}
