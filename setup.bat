@@ -39,7 +39,7 @@ if not exist "backend\.venv\Scripts\python.exe" (
 
 echo [2/5] Installing pinned backend stack (CrewAI, OR-Tools, Faster-Whisper, FastAPI)...
 backend\.venv\Scripts\python.exe -m pip install --upgrade pip
-backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+backend\.venv\Scripts\python.exe -m pip install -r backend\requirements-local.txt
 if errorlevel 1 (
   echo ERROR: Failed to install backend packages.
   pause

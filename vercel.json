@@ -10,8 +10,7 @@
     },
     "backend": {
       "root": "backend",
-      "entrypoint": "app/main.py",
-      "installCommand": "pip install -r requirements-vercel.txt"
+      "entrypoint": "app/main.py"
     }
   },
   "rewrites": [
