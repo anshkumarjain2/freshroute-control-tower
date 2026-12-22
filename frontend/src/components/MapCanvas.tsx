@@ -3,6 +3,10 @@ import L from 'leaflet';
 import { MapContainer, Marker, Polyline, Popup, TileLayer, Tooltip, Circle } from 'react-leaflet';
 import type { LocationItem, PlanStopItem, VehicleItem } from '../types';
 import { fmtClock } from '../api';
+import { GoogleMapCanvas } from './GoogleMapCanvas';
+
+const GOOGLE_MAPS_API_KEY = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || '';
+const GOOGLE_MAPS_MAP_ID = (import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string | undefined) || 'DEMO_MAP_ID';
 
 interface MapCanvasProps {
   locations: LocationItem[];
@@ -56,13 +60,13 @@ function makeVehicleIcon(v: VehicleItem): L.DivIcon {
   });
 }
 
-export const MapCanvas: React.FC<MapCanvasProps> = ({
+const LeafletMapCanvas: React.FC<MapCanvasProps> = ({
   locations,
   vehicles,
   stops,
   coldRoomFailed,
 }) => {
-  const [showTiles, setShowTiles] = useState(true); // Live OpenStreetMap tiles enabled by default
+  const [showTiles, setShowTiles] = useState(true); // Live OpenStreetMap tiles fallback until Google Maps key is set
 
   const routesByVehicle = useMemo(() => {
     const grouped: Record<string, Array<[number, number]>> = {};
@@ -87,8 +91,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     <div className="relative h-[440px] w-full overflow-hidden rounded-xl border border-slate-700/80 bg-slate-900 shadow-lg">
       {/* Map Header Overlay */}
       <div className="pointer-events-none absolute left-3 top-3 z-[500] flex items-center gap-2 rounded-lg border border-slate-700/90 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-slate-200 backdrop-blur">
-        <span className="h-2 w-2 rounded-full bg-emerald-400" />
-        <span>Indore Live Corridor Map · {showTiles ? 'OpenStreetMap' : 'Vector Grid'}</span>
+        <span className="h-2 w-2 rounded-full bg-amber-400" />
+        <span>Indore Corridor · Add VITE_GOOGLE_MAPS_API_KEY for Google Maps</span>
       </div>
       <button
         onClick={() => setShowTiles((t) => !t)}
@@ -211,4 +215,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       </MapContainer>
     </div>
   );
+};
+
+export const MapCanvas: React.FC<MapCanvasProps> = (props) => {
+  if (GOOGLE_MAPS_API_KEY.trim()) {
+    return (
+      <GoogleMapCanvas
+        apiKey={GOOGLE_MAPS_API_KEY.trim()}
+        mapId={GOOGLE_MAPS_MAP_ID}
+        {...props}
+      />
+    );
+  }
+  return <LeafletMapCanvas {...props} />;
 };
