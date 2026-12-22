@@ -1,5 +1,9 @@
 backend/.venv
 backend/**/__pycache__
+backend/.env
+frontend/.env.local
+.env
+.env.local
 frontend/node_modules
 frontend/dist
 freshroute.db

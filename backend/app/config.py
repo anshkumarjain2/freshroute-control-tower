@@ -15,10 +15,11 @@ os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
 
 def _default_database_url() -> str:
     env_url = os.getenv("DATABASE_URL", "").strip()
-    if env_url:
+    is_vercel = bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV"))
+    if env_url and not (is_vercel and env_url.startswith("sqlite:///./")):
         return env_url
     # On Vercel serverless, the project directory is read-only; /tmp is writable.
-    if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
+    if is_vercel:
         return "sqlite:////tmp/freshroute.db"
     return "sqlite:///./freshroute.db"
 
