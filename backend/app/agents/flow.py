@@ -158,26 +158,6 @@ def _format_reply_from_tool(tool_name: str, result: dict, lang: str) -> tuple[st
             f"प्रस्तावित योजना रद्द की गई। सक्रिय योजना v{result['plan_version']} जारी है।",
         )
 
-    if tool_name == "evaluate_speedup":
-        if not result.get("has_faster_option"):
-            reason = result.get("reason", "All trucks are already at their fastest realistic speed limit.")
-            return (
-                f"No faster option. {reason}",
-                f"कोई तेज़ विकल्प उपलब्ध नहीं है। {reason}",
-            )
-        opts = result.get("options", [])
-        best = opts[0]
-        return (
-            f"Best speed-up option for {best['target_batch_code']} ({best['target_crop_name']}): "
-            f"{best['title']}. New ETA {best['new_eta_clock']} (saves {best['minutes_saved']:.0f} min, "
-            f"avoids {best['spoilage_avoided_kg']:.1f} kg / ₹{best['rupees_saved']:,.0f}). "
-            f"Review and click Apply to change the plan.",
-            f"{best['target_batch_code']} ({best['target_crop_name']}) के लिए सबसे तेज़ विकल्प: "
-            f"{best['title']}। नया समय {best['new_eta_clock']} ({best['minutes_saved']:.0f} मिनट बचत, "
-            f"{best['spoilage_avoided_kg']:.1f} किग्रा / ₹{best['rupees_saved']:,.0f} बचाव)। "
-            f"बदलाव के लिए Apply दबाएँ।",
-        )
-
     if tool_name == "get_plan_summary":
         return (
             f"Plan v{result['version']} ({result['approval_status']}): loss ₹{result['total_loss_inr']:,.0f}, "

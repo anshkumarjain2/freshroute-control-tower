@@ -54,7 +54,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
   const attrChartData = [
     { name: 'Priority Ordering', gain: attr.priority_gain_inr, color: '#12499C' },
     { name: 'Rescue Options', gain: attr.rescue_gain_inr, color: '#14663A' },
-    { name: 'Total vs FIFO', gain: attr.total_gain_vs_fifo_inr, color: '#F2A900' },
+    { name: 'Total vs FIFO', gain: attr.total_gain_vs_fifo_inr, color: '#4F46E5' },
   ];
 
   return (
@@ -108,8 +108,8 @@ export const CompareView: React.FC<CompareViewProps> = ({
               <th className="px-3 py-3">Strategy</th>
               <th className="px-3 py-3 text-right">Spoiled (kg)</th>
               <th className="px-3 py-3 text-right">Rupees Lost</th>
-              <th className="px-3 py-3 text-right">Avg HTD (h)</th>
-              <th className="px-3 py-3 text-right">High-Risk HTD (h)</th>
+              <th className="px-3 py-3 text-right">Avg Harvest-to-Delivery (h)</th>
+              <th className="px-3 py-3 text-right">High-Risk Harvest-to-Delivery (h)</th>
               <th className="px-3 py-3 text-right">Delivered Safely</th>
               <th className="px-3 py-3 text-right">Distance (km)</th>
             </tr>
@@ -129,7 +129,15 @@ export const CompareView: React.FC<CompareViewProps> = ({
                 <td className="tabular-nums px-3 py-3 text-right text-ink-muted">
                   {((data?.high_risk_harvest_to_delivery_min || 0) / 60).toFixed(2)}
                 </td>
-                <td className="tabular-nums px-3 py-3 text-right font-bold text-safe">
+                <td
+                  className={`tabular-nums px-3 py-3 text-right font-extrabold ${
+                    (data?.safe_delivery_pct ?? 0) >= 55
+                      ? 'text-safe'
+                      : (data?.safe_delivery_pct ?? 0) >= 42
+                        ? 'text-on-warning-container'
+                        : 'text-danger'
+                  }`}
+                >
                   {data?.safe_delivery_pct.toFixed(1)}%
                 </td>
                 <td className="tabular-nums px-3 py-3 text-right text-ink-muted">
@@ -218,7 +226,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
             className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-on-primary hover:opacity-95 disabled:opacity-50"
           >
             <Play className="h-4 w-4" />
-            {benchmarkBusy ? 'Running 50 Scenarios...' : 'Run 50-Scenario Benchmark'}
+            {benchmarkBusy ? 'Running 50 Scenarios...' : benchmark ? 'Re-run 50-Scenario Benchmark' : 'Run 50-Scenario Benchmark'}
           </button>
         </div>
 

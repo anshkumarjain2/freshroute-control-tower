@@ -128,16 +128,6 @@ def tool_get_comparison(db: Session) -> dict:
     return sim_manager.get_compare_view(db)
 
 
-def tool_evaluate_speedup(
-    db: Session,
-    vehicle_code: str | None = None,
-    batch_code: str | None = None,
-) -> dict:
-    return sim_manager.evaluate_speedup(
-        db, vehicle_code=vehicle_code, batch_code=batch_code
-    )
-
-
 def tool_audit_plan(db: Session, plan_id: int | None = None) -> dict:
     if plan_id is None:
         pv = sim_manager.get_plan_view(db)
@@ -363,20 +353,6 @@ def execute_direct_tool(db: Session, tool_name: str, arguments: dict | None = No
         return tool_get_comparison(db)
     if tool_name == "audit_plan":
         return tool_audit_plan(db, args.get("plan_id"))
-    if tool_name == "evaluate_speedup":
-        res = tool_evaluate_speedup(
-            db,
-            vehicle_code=args.get("vehicle_code"),
-            batch_code=args.get("batch_code"),
-        )
-        return {
-            **res,
-            "ui_control": "open_speedup",
-            "arguments": {
-                "vehicle_code": args.get("vehicle_code"),
-                "batch_code": args.get("batch_code"),
-            },
-        }
     if tool_name == "delay_vehicle":
         return tool_delay_vehicle(
             db,

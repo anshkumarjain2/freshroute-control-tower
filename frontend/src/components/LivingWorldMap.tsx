@@ -33,9 +33,6 @@ export const LivingWorldMap: React.FC<LivingWorldMapProps> = ({
 }) => {
   const coldLoc = locations.find((l) => l.location_type === 'cold_store');
   const mandiLoc = locations.find((l) => l.location_type === 'main_market');
-  const rescuedStop = stops.find(
-    (s) => s.action === 'dropoff_cold_store' || s.action === 'dropoff_secondary'
-  );
 
   // Subtle animated travel progress along corridor when simulation clock ticks forward
   const drivePhase = (simTimeMin % 120) / 120;
@@ -45,8 +42,11 @@ export const LivingWorldMap: React.FC<LivingWorldMapProps> = ({
     const breakdown = v.status === 'breakdown';
     if (breakdown) return { x: 408, y: 230 };
     if (delayed && v.code === 'TRK-2') return { x: 318, y: 146 };
+    // When idle at depot (t=0 before Play is pressed), park neatly at Choithram Mandi staging bays
+    if (v.status === 'idle' && simTimeMin <= 0.1) {
+      return { x: 586 + (idx % 2) * 18, y: 214 + idx * 18 };
+    }
     if (v.code === 'TRK-1') {
-      // Moves between hub and Cold Store along upper rescue corridor
       const t = v.status === 'en_route' ? 0.25 + 0.5 * drivePhase : 0.48;
       return { x: 400 + t * 235, y: 145 - t * 52 };
     }
@@ -58,7 +58,6 @@ export const LivingWorldMap: React.FC<LivingWorldMapProps> = ({
       const t = v.status === 'en_route' ? 0.15 + 0.5 * drivePhase : 0.22;
       return { x: 162 + t * 200, y: 224 + Math.sin(t * Math.PI) * 14 };
     }
-    // TRK-4
     return { x: 465 + idx * 8 + (v.status === 'en_route' ? drivePhase * 120 : 0), y: 232 };
   };
 
@@ -154,28 +153,6 @@ export const LivingWorldMap: React.FC<LivingWorldMapProps> = ({
           className="anim-route"
         />
 
-        {/* Animated rescued crate badge */}
-        {rescuedStop && (
-          <g className="anim-crate" transform="translate(476, 134)">
-            <rect
-              x="0"
-              y="0"
-              width="34"
-              height="22"
-              rx="5"
-              fill="#F2A900"
-              stroke="#10202B"
-              strokeWidth="1.5"
-            />
-            <circle cx="11" cy="10" r="1.5" fill="#10202B" />
-            <circle cx="23" cy="10" r="1.5" fill="#10202B" />
-            <path d="M12 15 Q17 12 22 15" stroke="#10202B" strokeWidth="1.5" fill="none" />
-            <text x="17" y="-5" textAnchor="middle" fontSize="10" fontWeight="800" fill="#10202B">
-              {rescuedStop.batch_code || 'Rescue'}
-            </text>
-          </g>
-        )}
-
         {/* FARM CLUSTER 1: Sanwer / Dewas / Hatod (West-North) with waving farmer */}
         <g
           className="cursor-pointer"
@@ -221,8 +198,8 @@ export const LivingWorldMap: React.FC<LivingWorldMapProps> = ({
           <rect x="84" y="96" width="18" height="14" rx="2" fill="#14663A" />
           <rect x="106" y="96" width="18" height="14" rx="2" fill="#F2A900" />
           <rect x="128" y="96" width="18" height="14" rx="2" fill="#14663A" />
-          <text x="90" y="77" textAnchor="middle" fontSize="11.5" fontWeight="800" fill="#10202B">
-            Sanwer · Dewas
+          <text x="90" y="77" textAnchor="middle" fontSize="10.5" fontWeight="800" fill="#10202B">
+            Sanwer · Dewas · Hatod
           </text>
         </g>
 
@@ -257,8 +234,8 @@ export const LivingWorldMap: React.FC<LivingWorldMapProps> = ({
           <rect x="66" y="248" width="20" height="15" rx="2" fill="#F2A900" />
           <rect x="92" y="248" width="20" height="15" rx="2" fill="#14663A" />
           <rect x="118" y="248" width="20" height="15" rx="2" fill="#B3261E" />
-          <text x="90" y="236" textAnchor="middle" fontSize="11.5" fontWeight="800" fill="#10202B">
-            Mhow · Betma
+          <text x="90" y="236" textAnchor="middle" fontSize="10.5" fontWeight="800" fill="#10202B">
+            Depalpur · Betma · Mhow
           </text>
         </g>
 
@@ -323,7 +300,7 @@ export const LivingWorldMap: React.FC<LivingWorldMapProps> = ({
             {coldLoc?.name || 'Rau Cold Store'}
           </text>
 
-          {/* Animated Warehouse Bay Door */}
+          {/* Insulated Cold Store Door (Sealed during cooling; alarm during failure) */}
           <rect
             x="698"
             y="66"
@@ -338,16 +315,16 @@ export const LivingWorldMap: React.FC<LivingWorldMapProps> = ({
             x="698"
             y="66"
             width="46"
-            height={coldRoomFailed ? 40 : 20}
-            rx="2"
+            height={coldRoomFailed ? 16 : 56}
+            rx="3"
             fill={coldRoomFailed ? '#B3261E' : '#12499C'}
             style={{ transition: 'height 350ms ease-out' }}
           />
           {!coldRoomFailed ? (
             <g className="anim-frost">
-              <circle cx="714" cy="98" r="2.8" fill="#12499C" />
-              <circle cx="728" cy="108" r="2.2" fill="#12499C" />
-              <circle cx="722" cy="92" r="1.8" fill="#38bdf8" />
+              <circle cx="714" cy="90" r="2.8" fill="#FFFFFF" />
+              <circle cx="728" cy="102" r="2.2" fill="#D9E2FF" />
+              <circle cx="721" cy="82" r="1.8" fill="#FFFFFF" />
             </g>
           ) : (
             <circle cx="825" cy="41" r="6" fill="#B3261E" className="anim-hazard" />
@@ -376,7 +353,7 @@ export const LivingWorldMap: React.FC<LivingWorldMapProps> = ({
             fontWeight="700"
             fill={coldRoomFailed ? '#B3261E' : '#14663A'}
           >
-            {coldRoomFailed ? 'OUTAGE ALARM' : 'Bay open · Frost'}
+            {coldRoomFailed ? 'OUTAGE ALARM' : 'Sealed · Cooling'}
           </text>
         </g>
 

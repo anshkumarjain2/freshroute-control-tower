@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Info, X } from 'lucide-react';
+import { Bar, BarChart, CartesianGrid, Cell, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { fmtClock, fmtINR } from '../api';
 import type { CropParamItem, PlanData, PlanViewResponse } from '../types';
 
@@ -14,8 +15,9 @@ const VEH_ORDER = ['TRK-1', 'TRK-2', 'TRK-3', 'TRK-4'];
 const TRIP_COLORS = ['#12499C', '#14663A', '#F2A900', '#B3261E'];
 
 function TimelineBlock({ plan, title }: { plan: PlanData; title: string }) {
-  const maxFinish = Math.max(300, ...plan.vehicle_trip_loads.map((t) => t.finish_min), 360);
-  const ticks = [0, 60, 120, 180, 240, 300, 360, 420].filter((t) => t <= maxFinish + 30);
+  const maxFinish = Math.max(360, ...plan.vehicle_trip_loads.map((t) => t.finish_min));
+  const step = maxFinish / 6;
+  const ticks = Array.from({ length: 7 }, (_, i) => Math.round(i * step));
 
   return (
     <div className="rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm">
@@ -31,7 +33,7 @@ function TimelineBlock({ plan, title }: { plan: PlanData; title: string }) {
         </span>
       </div>
 
-      {/* Time Header */}
+      {/* Evenly aligned Time Header across [0, maxFinish] */}
       <div className="mb-1 ml-24 flex justify-between font-mono text-[11px] font-semibold text-ink-muted">
         {ticks.map((t) => (
           <span key={t}>{fmtClock(t)}</span>
@@ -85,47 +87,61 @@ function TimelineBlock({ plan, title }: { plan: PlanData; title: string }) {
 
 export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePlan, onRejectPlan }) => {
   const [showBaseline, setShowBaseline] = useState(false);
+  const [showCropModal, setShowCropModal] = useState(false);
 
   if (!planView?.current) {
     return <div className="py-12 text-center text-ink-muted">Loading plan schedule...</div>;
   }
 
   const activePlan = showBaseline && planView.baseline ? planView.baseline : (planView.proposed || planView.current);
-  const loadData = activePlan.vehicle_trip_loads.map((t) => ({
-    label: `${t.vehicle_code} T${t.trip_index + 1}`,
-    load: t.load_kg,
-    cap: t.capacity_kg,
-    pct: t.utilization_pct,
-  }));
+  const loadData = [...activePlan.vehicle_trip_loads]
+    .sort((a, b) => a.depart_min - b.depart_min || a.vehicle_code.localeCompare(b.vehicle_code))
+    .map((t) => ({
+      label: `${t.vehicle_code} T${t.trip_index + 1}`,
+      load: t.load_kg,
+      cap: t.capacity_kg,
+      pct: t.utilization_pct,
+    }));
 
   return (
     <div className="space-y-4">
-      {/* Header Toggle */}
+      {/* Header Toggle + Crop Parameters Info Button */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm">
         <div>
           <h2 className="font-headline text-xl font-bold text-ink">Delivery Timeline, Capacity &amp; Storage Assignments</h2>
           <p className="text-xs text-ink-muted">
             {planView.has_replanned
               ? `Disruption triggered re-planning: comparing Baseline v${planView.baseline?.version} vs Active v${planView.current.version}.`
-              : 'Showing Baseline v1 plan. Trigger a disruption on Control Tower to compare Before vs After.'}
+              : 'Showing Baseline v1 plan. Trigger a problem on Control Tower to compare Before vs After.'}
           </p>
         </div>
-        {planView.has_replanned && (
-          <div className="flex rounded-lg border border-outline-soft bg-surface-low p-1">
-            <button
-              onClick={() => setShowBaseline(false)}
-              className={`rounded-md px-3 py-1.5 text-xs font-bold ${!showBaseline ? 'bg-safe text-on-safe' : 'text-ink-muted'}`}
-            >
-              After Re-plan (v{planView.current.version})
-            </button>
-            <button
-              onClick={() => setShowBaseline(true)}
-              className={`rounded-md px-3 py-1.5 text-xs font-bold ${showBaseline ? 'bg-warning text-on-warning' : 'text-ink-muted'}`}
-            >
-              Before (v{planView.baseline?.version})
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowCropModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-outline-soft bg-surface-low px-3 py-1.5 text-xs font-bold text-ink hover:bg-surface-mid"
+          >
+            <Info className="h-3.5 w-3.5 text-primary" />
+            Crop Q10 Reference ({crops.length})
+          </button>
+
+          {planView.has_replanned && (
+            <div className="flex rounded-lg border border-outline-soft bg-surface-low p-1">
+              <button
+                onClick={() => setShowBaseline(false)}
+                className={`rounded-md px-3 py-1 text-xs font-bold ${!showBaseline ? 'bg-safe text-on-safe' : 'text-ink-muted'}`}
+              >
+                After Re-plan (v{planView.current.version})
+              </button>
+              <button
+                onClick={() => setShowBaseline(true)}
+                className={`rounded-md px-3 py-1 text-xs font-bold ${showBaseline ? 'bg-warning text-on-warning' : 'text-ink-muted'}`}
+              >
+                Before (v{planView.baseline?.version})
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Timelines */}
@@ -162,7 +178,7 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
       {/* Load vs Capacity + Storage & Rescue Assignments */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div className="rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm xl:col-span-7">
-          <h3 className="mb-2 font-headline text-base font-bold text-ink">Trip Load vs Capacity (Never Exceeds 100%)</h3>
+          <h3 className="mb-2 font-headline text-base font-bold text-ink">Trip Load vs Capacity (kg)</h3>
           <div className="h-[240px]">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={loadData}>
@@ -178,8 +194,9 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
                     fontSize: 12,
                   }}
                 />
-                <Bar dataKey="cap" fill="#D4E5F4" name="Capacity (kg)" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="load" name="Loaded (kg)" radius={[4, 4, 0, 0]}>
+                <Legend />
+                <Bar dataKey="cap" fill="#D4E5F4" name="Truck Capacity (kg)" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="load" fill="#12499C" name="Loaded Produce (kg)" radius={[4, 4, 0, 0]}>
                   {loadData.map((d, i) => (
                     <Cell key={i} fill={d.pct > 100 ? '#B3261E' : d.pct > 85 ? '#14663A' : '#12499C'} />
                   ))}
@@ -233,11 +250,11 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
         </div>
       </div>
 
-      {/* Per-Decision Rupees Saved (shows negative results honestly!) */}
+      {/* Per-Decision Rupees Saved */}
       <div className="rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-headline text-base font-bold text-ink">
-            Rupees Saved per Decision (With vs Without, Same Conditions)
+            Rupees Saved per Decision (With vs Without, Same Route Timing)
           </h3>
           <span className="text-[11px] font-semibold text-ink-muted">
             Positive = saved ₹ · Negative (red) = decision lost ₹ vs counterfactual
@@ -331,47 +348,62 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
         </div>
       </div>
 
-      {/* Approximate Crop Parameters Table */}
-      <div className="rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm">
-        <div className="mb-2 flex items-center justify-between">
-          <h3 className="font-headline text-base font-bold text-ink">Crop Shelf-Life Parameters (Approximate Reference Table)</h3>
-          <span className="rounded border border-warning bg-warning-container px-2 py-0.5 text-[10px] font-extrabold text-on-warning-container">
-            ALL VALUES APPROXIMATE
-          </span>
+      {/* Crop Reference Modal (moved out of main Plan page to reduce clutter) */}
+      {showCropModal && (
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-3xl rounded-2xl border border-outline-soft bg-surface-lowest p-5 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h3 className="font-headline text-lg font-bold text-ink">
+                  Crop Shelf-Life Parameters (Approximate Reference)
+                </h3>
+                <p className="text-xs text-ink-muted">Used by the 5-minute Q10 + chilling-limit physics engine</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCropModal(false)}
+                className="rounded-lg p-1 text-ink-muted hover:bg-surface-low hover:text-ink"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-surface-low text-ink-muted">
+                  <tr>
+                    <th className="px-2 py-2">Crop</th>
+                    <th className="px-2 py-2">L_ref (h @ 20°C)</th>
+                    <th className="px-2 py-2">Q10</th>
+                    <th className="px-2 py-2">Chilling Limit</th>
+                    <th className="px-2 py-2">Ethylene</th>
+                    <th className="px-2 py-2">Price (₹/kg)</th>
+                    <th className="px-2 py-2">Source</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-outline-soft/60 text-ink">
+                  {crops.map((c) => {
+                    const flags = [
+                      c.ethylene_producer ? 'Producer' : '',
+                      c.ethylene_sensitive ? 'Sensitive' : '',
+                    ].filter(Boolean);
+                    return (
+                      <tr key={c.code} className="hover:bg-surface-low">
+                        <td className="px-2 py-2 font-bold text-ink">{c.name}</td>
+                        <td className="tabular-nums px-2 py-2">{c.l_ref_hours} h</td>
+                        <td className="tabular-nums px-2 py-2">{c.q10}</td>
+                        <td className="tabular-nums px-2 py-2">{c.chilling_limit_c}°C</td>
+                        <td className="px-2 py-2">{flags.length ? flags.join(' · ') : 'Neutral'}</td>
+                        <td className="tabular-nums px-2 py-2 font-semibold">₹{c.price_per_kg_inr}</td>
+                        <td className="px-2 py-2 text-ink-muted">{c.source}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="bg-surface-low text-ink-muted">
-              <tr>
-                <th className="px-2 py-2">Crop</th>
-                <th className="px-2 py-2">L_ref (h @ 20°C)</th>
-                <th className="px-2 py-2">Q10</th>
-                <th className="px-2 py-2">Chilling Limit</th>
-                <th className="px-2 py-2">Ethylene</th>
-                <th className="px-2 py-2">Price (₹/kg)</th>
-                <th className="px-2 py-2">Source</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-outline-soft/60 text-ink">
-              {crops.map((c) => (
-                <tr key={c.code} className="hover:bg-surface-low">
-                  <td className="px-2 py-2 font-bold text-ink">{c.name}</td>
-                  <td className="tabular-nums px-2 py-2">{c.l_ref_hours} h</td>
-                  <td className="tabular-nums px-2 py-2">{c.q10}</td>
-                  <td className="tabular-nums px-2 py-2">{c.chilling_limit_c}°C</td>
-                  <td className="px-2 py-2">
-                    {c.ethylene_producer ? 'Producer ' : ''}
-                    {c.ethylene_sensitive ? 'Sensitive' : ''}
-                    {!c.ethylene_producer && !c.ethylene_sensitive ? 'Neutral' : ''}
-                  </td>
-                  <td className="tabular-nums px-2 py-2 font-semibold">₹{c.price_per_kg_inr}</td>
-                  <td className="px-2 py-2 text-ink-muted">{c.source}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      )}
     </div>
   );
 };

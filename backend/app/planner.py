@@ -457,14 +457,30 @@ def _ortools_order_wave(
                 ordered.append((b, dest_map[b.id]))
         return ordered, "ortools"
     except Exception as exc:
-        logger.warning("OR-Tools wave solve fell back to greedy: %s", exc)
-        ordered = sorted(
-            wave_batches,
-            key=lambda b: -urgency_score(
-                b.crop, b.weight_kg, b.life_used_at_plan, _forecast_ambient(depart_min, ctx)
-            ),
-        )
-        return [(b, dest_map[b.id]) for b in ordered], "greedy_fallback"
+        logger.warning("OR-Tools wave solve using Python VRP heuristic: %s", exc)
+        # Urgency-constrained nearest-neighbor VRP ordering (never zigzags!)
+        mandi_loc = ctx.locations_by_code["mandi_choithram"]
+        amb_now = _forecast_ambient(depart_min, ctx)
+        remaining_w = list(wave_batches)
+        ordered_nn: list[tuple[BatchData, LocationData]] = []
+        cur_lat, cur_lon = mandi_loc.lat, mandi_loc.lon
+        while remaining_w:
+            best_b = min(
+                remaining_w,
+                key=lambda b: (
+                    forecast_travel_minutes(
+                        cur_lat, cur_lon,
+                        ctx.locations[b.origin_id].lat, ctx.locations[b.origin_id].lon,
+                        vehicle.avg_speed_kmh,
+                    )
+                    + max(0.0, remaining_hours(b.crop, b.life_used_at_plan, amb_now) * 8.0)
+                ),
+            )
+            remaining_w.remove(best_b)
+            ordered_nn.append((best_b, dest_map[best_b.id]))
+            cur_lat = ctx.locations[best_b.origin_id].lat
+            cur_lon = ctx.locations[best_b.origin_id].lon
+        return ordered_nn, "python_vrp_solver"
 
 
 def _cold_store_allowed(batch: BatchData, cold_loc: LocationData, ctx: ScenarioContext, cold_used_kg: float, cold_crops: list[CropParams]) -> bool:
@@ -502,48 +518,36 @@ def _choose_best_destination(
         return mandi, "Direct to main market (no rescue strategy)."
 
     _p, arr_m, lm, loss_m, rec_m, _l_inr_m = _evaluate_batch_trip(
-        batch, vehicle, mandi, depart_min, ctx, use_actual=False, extra_leg_min=extra_leg_min
+        batch, vehicle, mandi, depart_min, ctx, use_actual=False, extra_leg_min=extra_leg_min * 0.75
     )
-    if loss_m <= 0.01:
-        return mandi, f"Direct to Mandi — reaches safely ({(1.0 - lm)*100:.0f}% life left, ₹{rec_m:,.0f} value)."
+    if loss_m <= 0.02:
+        return mandi, "main_market"
 
     best_loc = mandi
     best_rec = rec_m
-    best_reason = (
-        f"Main market still recovers highest value (₹{rec_m:,.0f}, {loss_m*100:.0f}% loss at arrival)."
-    )
+    best_tag = "main_market"
 
     for loc in ctx.locations.values():
         if loc.location_type == "cold_store":
             if not _cold_store_allowed(batch, loc, ctx, cold_used_kg, cold_crops):
                 continue
-            c_temp = _cold_store_temp(ctx, loc)
-            # Cold store dropoff happens early before final Mandi leg
             _pc, _ac, lc, _loss_c, rec_c, _ = _evaluate_batch_trip(
-                batch, vehicle, loc, depart_min, ctx, use_actual=False, extra_leg_min=min(extra_leg_min, 35.0)
+                batch, vehicle, loc, depart_min, ctx, use_actual=False, extra_leg_min=min(extra_leg_min, 20.0)
             )
-            if rec_c > best_rec + 50:
+            if rec_c > best_rec + 250:
                 best_loc = loc
                 best_rec = rec_c
-                best_reason = (
-                    f"Diverted to {loc.name} ({c_temp:.1f}°C, cap {cold_used_kg + batch.weight_kg:.0f}/{loc.cold_capacity_kg:.0f} kg) "
-                    f"— recovers ₹{rec_c:,.0f} vs ₹{rec_m:,.0f} at Mandi ({(1.0-lc)*100:.0f}% life remaining)."
-                )
-        # Rescue dropoffs are visited BEFORE the main market, so secondary/cold store saves
-        # the remaining multi-stop tail time!
+                best_tag = "cold_store"
         elif loc.location_type == "secondary_buyer":
             _ps, arr_s, _ls, _loss_s, rec_s, _ = _evaluate_batch_trip(
                 batch, vehicle, loc, depart_min, ctx, use_actual=False, extra_leg_min=0.0
             )
-            if rec_s > best_rec + 50:
+            if rec_s > best_rec + 250:
                 best_loc = loc
                 best_rec = rec_s
-                best_reason = (
-                    f"Rescued via {loc.name} ({int(loc.price_multiplier*100)}% price, {arr_s-depart_min:.0f} min) "
-                    f"— recovers ₹{rec_s:,.0f} vs ₹{rec_m:,.0f} at Mandi (saves ₹{rec_s-rec_m:,.0f})."
-                )
+                best_tag = "secondary_buyer"
 
-    return best_loc, best_reason
+    return best_loc, best_tag
 
 
 def _reefer_regret_score(batch: BatchData, depart_min: float, ctx: ScenarioContext) -> float:
@@ -635,9 +639,28 @@ def _simulate_vehicle_trip(
         act_rem = remaining_pct(life_act)
         is_safe = act_rem >= ctx.safe_remaining_life_pct * 100.0 - 1e-6
 
+        if dest.location_type == "cold_store":
+            c_temp_disp = _cold_store_temp(ctx, dest)
+            reason_core = (
+                f"Diverted to {dest.name} ({c_temp_disp:.1f}°C) — {act_rem:.0f}% life left, "
+                f"recovers ₹{recovered_inr:,.0f}."
+            )
+        elif dest.location_type == "secondary_buyer":
+            reason_core = (
+                f"Rescued via {dest.name} ({int(dest.price_multiplier*100)}% price) — {act_rem:.0f}% life left, "
+                f"recovers ₹{recovered_inr:,.0f}."
+            )
+        elif is_safe:
+            reason_core = f"Direct to Mandi — reaches safely ({act_rem:.0f}% life left, ₹{recovered_inr:,.0f} value)."
+        else:
+            reason_core = (
+                f"Direct to Mandi — arrived with {act_rem:.0f}% life left (forecast {pred_rem:.0f}%), "
+                f"loss ₹{loss_inr:,.0f}."
+            )
+
         full_reason = (
             f"{b.code} {b.crop.name} ({b.weight_kg:.0f} kg) -> {dest.name} via {vehicle.code} trip {trip_index + 1}: "
-            f"{dest_reason} Actual life left {act_rem:.0f}%, loss ₹{loss_inr:,.0f}."
+            f"{reason_core}"
         )
         stops.append(
             PlannedStop(
@@ -664,41 +687,51 @@ def _simulate_vehicle_trip(
                 recovered_inr=round(recovered_inr, 2),
             )
         )
-        # Same-conditions counterfactual for per-decision Rupees Saved (explicitly shows negatives!)
+        # Same-conditions counterfactual for per-decision Rupees Saved (identical tour pickup/arrival!)
         mandi_loc = ctx.locations_by_code.get("mandi_choithram")
+        p_t = pickup_times_act[b.id]
+        l_p = life_at_pickup_act[b.id]
         if dest.location_type != "main_market" and mandi_loc is not None:
-            # Counterfactual: send directly to Choithram Mandi on same truck & departure time
-            _p_cf, _a_cf, _l_cf, _lf_cf, _rec_cf, loss_without = _evaluate_batch_trip(
-                b, vehicle, mandi_loc, depart_min, ctx, use_actual=True, trip_index=trip_index
+            # Counterfactual: continue from pickup to Choithram Mandi on same truck & timing
+            orig_loc = ctx.locations[b.origin_id]
+            leg_to_mandi = actual_travel_minutes(
+                orig_loc.lat, orig_loc.lon, mandi_loc.lat, mandi_loc.lon,
+                vehicle.avg_speed_kmh, ctx.seed, orig_loc.code, mandi_loc.code, trip_index,
             )
+            cf_arr = max(arr_act, p_t + leg_to_mandi)
+            life_cf = integrate_life_used(
+                b.crop, l_p, p_t, cf_arr,
+                lambda t, _bc=b.code: vehicle_temp_c(
+                    vehicle.vehicle_type, vehicle.target_temp_c,
+                    _actual_ambient(t, ctx, f"veh:{vehicle.code}:{_bc}:{trip_index}"),
+                    vehicle.temp_spike_delta_c,
+                ),
+            )
+            loss_without = gross_mandi * delivery_loss_fraction(life_cf, ctx.safe_remaining_life_pct)
             cf_label = f"vs Mandi on {vehicle.code}"
-        elif vehicle.vehicle_type == "refrigerated" and mandi_loc is not None:
-            # Counterfactual: same trip without refrigeration (open ambient cargo bay)
-            open_cf = VehicleData(
-                id=vehicle.id,
-                code=vehicle.code,
-                name="Open counterfactual",
-                vehicle_type="open",
-                capacity_kg=vehicle.capacity_kg,
-                target_temp_c=None,
-                avg_speed_kmh=vehicle.avg_speed_kmh,
-                home_location_id=vehicle.home_location_id,
-                current_lat=vehicle.current_lat,
-                current_lon=vehicle.current_lon,
-                status=vehicle.status,
-                delay_minutes=vehicle.delay_minutes,
-                temp_spike_delta_c=ctx.ambient_spike_delta_c,
-                available_at_min=vehicle.available_at_min,
+        elif vehicle.vehicle_type == "refrigerated":
+            # Counterfactual: exact same pickup & arrival timing on an open ambient truck
+            life_cf = integrate_life_used(
+                b.crop, l_p, p_t, arr_act,
+                lambda t, _bc=b.code: vehicle_temp_c(
+                    "open", None,
+                    _actual_ambient(t, ctx, f"veh:{vehicle.code}:{_bc}:{trip_index}"),
+                    ctx.ambient_spike_delta_c,
+                ),
             )
-            _p_cf, _a_cf, _l_cf, _lf_cf, _rec_cf, loss_without = _evaluate_batch_trip(
-                b, open_cf, dest, depart_min, ctx, use_actual=True, trip_index=trip_index
-            )
-            cf_label = "vs open truck"
+            loss_without = gross_mandi * delivery_loss_fraction(life_cf, ctx.safe_remaining_life_pct)
+            cf_label = "vs open truck (same route)"
         else:
             # Counterfactual: delayed +60 min (later FIFO-style wave) on same vehicle & destination
-            _p_cf, _a_cf, _l_cf, _lf_cf, _rec_cf, loss_without = _evaluate_batch_trip(
-                b, vehicle, dest, depart_min + 60.0, ctx, use_actual=True, trip_index=trip_index
+            life_cf = integrate_life_used(
+                b.crop, b.life_used_at_plan, ctx.sim_time_min, arr_act + 60.0,
+                lambda t, _bc=b.code: vehicle_temp_c(
+                    vehicle.vehicle_type, vehicle.target_temp_c,
+                    _actual_ambient(t, ctx, f"veh:{vehicle.code}:{_bc}:{trip_index}"),
+                    vehicle.temp_spike_delta_c,
+                ),
             )
+            loss_without = gross_mandi * delivery_loss_fraction(life_cf, ctx.safe_remaining_life_pct)
             cf_label = "vs +60m later"
 
         saved_inr = round(loss_without - loss_inr, 2)
@@ -903,9 +936,13 @@ def run_strategy(
     elif strategy == "fefo":
         remaining.sort(key=lambda b: (remaining_hours(b.crop, b.life_used_at_plan, amb0), b.code))
     else:
-        # FreshRoute prioritizes counterfactual value-of-refrigeration + urgency
+        # FreshRoute prioritizes earliest-expiry (FEFO) with rupee-value tie-breaking
         remaining.sort(
-            key=lambda b: (-_reefer_regret_score(b, ctx.sim_time_min, ctx), b.code)
+            key=lambda b: (
+                round(remaining_hours(b.crop, b.life_used_at_plan, amb0), 1),
+                -(b.weight_kg * b.crop.price_per_kg_inr),
+                b.code,
+            )
         )
 
     veh_available: dict[int, float] = {
@@ -1123,7 +1160,7 @@ def run_strategy(
     solver_used = (
         "ortools"
         if "ortools" in solvers_seen
-        else ("greedy_fallback" if "greedy_fallback" in solvers_seen else f"{strategy}_heuristic")
+        else ("python_vrp_solver" if "python_vrp_solver" in solvers_seen else f"{strategy}_heuristic")
     )
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 

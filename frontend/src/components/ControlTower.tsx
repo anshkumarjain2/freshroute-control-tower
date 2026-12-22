@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,18 +6,16 @@ import {
   Flame,
   Map as MapIcon,
   MessageSquare,
-  PackagePlus,
-  Plus,
   Scale,
   Snowflake,
   Sparkles,
   Thermometer,
   Truck,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   CartesianGrid,
+  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -30,8 +28,6 @@ import type { AgentRunItem, AppState, SmsPreview } from '../types';
 import { AgentRoom } from './AgentRoom';
 import { LivingWorldMap } from './LivingWorldMap';
 import { MapCanvas } from './MapCanvas';
-import { SpeedupModal } from './SpeedupModal';
-import type { SpeedupEvaluateResponse, SpeedupOption } from '../types';
 
 interface ControlTowerProps {
   state: AppState;
@@ -50,16 +46,11 @@ interface ControlTowerProps {
   onSendCommand: (text: string) => void;
   onApprovePlan: () => void;
   onRejectPlan: () => void;
-  onDelayTruck2: () => void;
   onDelayVehicle: (vehicle_code: string, delay_min: number) => void;
   onTempSpike: () => void;
   onColdRoomFail: () => void;
   onJudgeRun: (vehicle_code: string, delay_min: number, ambient_temp_c: number) => void;
   onToggleNoSensor: (enabled: boolean) => void;
-  onSpeedupApplied: (nextState: AppState) => void;
-  speedupRequest: { vehicle_code?: string | null; batch_code?: string | null; nonce: number } | null;
-  onOpenAddTruck: () => void;
-  onOpenAddMaterial: () => void;
 }
 
 function ProduceCrateFace({ risk }: { risk: 'green' | 'amber' | 'red' }) {
@@ -116,16 +107,11 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
   onSendCommand,
   onApprovePlan,
   onRejectPlan,
-  onDelayTruck2,
   onDelayVehicle,
   onTempSpike,
   onColdRoomFail,
   onJudgeRun,
   onToggleNoSensor,
-  onSpeedupApplied,
-  speedupRequest,
-  onOpenAddTruck,
-  onOpenAddMaterial,
 }) => {
   const [mapMode, setMapMode] = useState<'living' | 'real'>('living');
   const [smsModal, setSmsModal] = useState<SmsPreview | null>(null);
@@ -136,65 +122,6 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
   const [judgeDelay, setJudgeDelay] = useState(90);
   const [judgeTemp, setJudgeTemp] = useState(42);
   const [inspector, setInspector] = useState<{ title: string; subtitle: string; body: string } | null>(null);
-
-  // Speed-up delivery modal state (never changes plan until user clicks Apply)
-  const [speedupOpen, setSpeedupOpen] = useState(false);
-  const [speedupLoading, setSpeedupLoading] = useState(false);
-  const [speedupResult, setSpeedupResult] = useState<SpeedupEvaluateResponse | null>(null);
-  const [speedupError, setSpeedupError] = useState<string | null>(null);
-  const [speedupApplyingId, setSpeedupApplyingId] = useState<string | null>(null);
-  const [speedupCtx, setSpeedupCtx] = useState<{ vehicle_code?: string | null; batch_code?: string | null }>({});
-
-  const openSpeedup = React.useCallback(
-    async (vehicle_code?: string | null, batch_code?: string | null) => {
-      setSpeedupCtx({ vehicle_code: vehicle_code ?? null, batch_code: batch_code ?? null });
-      setSpeedupOpen(true);
-      setSpeedupLoading(true);
-      setSpeedupError(null);
-      setSpeedupResult(null);
-      try {
-        const res = await api.evaluateSpeedup({
-          vehicle_code: vehicle_code ?? null,
-          batch_code: batch_code ?? null,
-        });
-        setSpeedupResult(res);
-      } catch (e) {
-        setSpeedupError(e instanceof Error ? e.message : 'Unable to evaluate speed-up options');
-      } finally {
-        setSpeedupLoading(false);
-      }
-    },
-    []
-  );
-
-  // Open Speed-Up panel automatically when triggered by voice or agent command
-  React.useEffect(() => {
-    if (!speedupRequest) return;
-    void openSpeedup(speedupRequest.vehicle_code, speedupRequest.batch_code);
-  }, [speedupRequest, openSpeedup]);
-
-  const handleApplySpeedup = async (opt: SpeedupOption) => {
-    setSpeedupApplyingId(opt.option_id);
-    setSpeedupError(null);
-    try {
-      const res = await api.applySpeedup({
-        option_id: opt.option_id,
-        vehicle_code: speedupCtx.vehicle_code ?? opt.vehicle_code,
-        batch_code: speedupCtx.batch_code ?? opt.target_batch_code,
-      });
-      onSpeedupApplied(res.state);
-      setSpeedupOpen(false);
-      inspect(
-        `Applied: ${opt.title}`,
-        `New ETA ${opt.new_eta_clock} · Saved ${opt.minutes_saved.toFixed(0)} min`,
-        `Avoided ${opt.spoilage_avoided_kg.toFixed(1)} kg spoilage (${fmtINR(opt.rupees_saved)}). Map, timeline, and truck routes updated.`
-      );
-    } catch (e) {
-      setSpeedupError(e instanceof Error ? e.message : 'Failed to apply speed-up option');
-    } finally {
-      setSpeedupApplyingId(null);
-    }
-  };
 
   const inspect = (title: string, subtitle: string, body: string) => {
     setInspector({ title, subtitle, body });
@@ -210,7 +137,6 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
     }
   };
 
-  // Real counts from backend state
   const atRiskCount = state.batches.filter((b) => b.risk_color === 'red' || b.risk_color === 'amber').length;
   const savedCount = state.batches.filter((b) => b.risk_color === 'green').length;
   const lateTruckCount = state.vehicles.filter((v) => v.delay_minutes > 0 || v.status === 'delayed' || v.status === 'breakdown').length;
@@ -219,13 +145,45 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
   const coldUsedKg = state.active_plan?.cold_store_used_kg ?? 0;
   const coldCapacityKg = state.active_plan?.cold_store_capacity_kg ?? coldStoreLoc?.cold_capacity_kg ?? 2200;
 
-  const tempSeries = state.temperature_readings.slice(-30).map((t, idx) => ({
-    idx,
-    time: fmtClock(t.sim_time_min),
-    actual: t.actual_temp_c,
-    forecast: t.forecast_temp_c,
-    label: t.vehicle_code || t.location_name || t.source,
-  }));
+  // Group temperature readings cleanly by timestamp into 3 separate physical channels
+  const tempSeries = useMemo(() => {
+    const byTime = new Map<
+      number,
+      { simMin: number; time: string; ambientVals: number[]; reeferVals: number[]; coldVals: number[] }
+    >();
+    for (const r of state.temperature_readings) {
+      const bucket = Math.round(r.sim_time_min);
+      if (!byTime.has(bucket)) {
+        byTime.set(bucket, {
+          simMin: bucket,
+          time: fmtClock(bucket),
+          ambientVals: [],
+          reeferVals: [],
+          coldVals: [],
+        });
+      }
+      const entry = byTime.get(bucket)!;
+      if (r.source === 'cold_store' || (r.location_name && r.location_name.includes('Cold'))) {
+        entry.coldVals.push(r.actual_temp_c);
+      } else if (r.vehicle_code === 'TRK-1' || r.vehicle_code === 'TRK-2') {
+        entry.reeferVals.push(r.actual_temp_c);
+      } else {
+        entry.ambientVals.push(r.actual_temp_c);
+      }
+    }
+    const avg = (arr: number[]) =>
+      arr.length > 0 ? Number((arr.reduce((a, b) => a + b, 0) / arr.length).toFixed(1)) : null;
+
+    return Array.from(byTime.values())
+      .sort((a, b) => a.simMin - b.simMin)
+      .slice(-24)
+      .map((row) => ({
+        time: row.time,
+        ambient: avg(row.ambientVals),
+        reefer: avg(row.reeferVals),
+        coldStore: avg(row.coldVals),
+      }));
+  }, [state.temperature_readings]);
 
   const kpi = state.kpi_summary;
   const savedPct =
@@ -237,7 +195,7 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* ROW 1: Full-width Key Numbers Strip (Mic/Chat moved to floating bottom-right Truck icon) */}
+      {/* ROW 1: Projector-Friendly Key Numbers Strip */}
       <section
         aria-label="Key numbers"
         className="grid grid-cols-2 items-center gap-3 rounded-xl border border-outline-soft bg-surface-lowest px-4 py-3 shadow-sm sm:grid-cols-4 lg:grid-cols-5"
@@ -279,27 +237,31 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
         </div>
 
         <div className="flex flex-col justify-center border-r-0 pr-2 lg:border-r lg:border-outline-soft/70">
-          <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Active fleet</p>
-          <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-primary">
-            {state.vehicles.length} / {state.batches.length}
+          <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Fleet &amp; batches</p>
+          <p className="tabular-nums font-headline text-xl font-extrabold leading-tight text-primary">
+            {state.vehicles.length} trucks
           </p>
-          <p className="tabular-nums mt-0.5 text-[11px] text-ink-muted">
-            {state.vehicles.length} trucks · {state.batches.length} batches
+          <p className="tabular-nums text-[11px] font-semibold text-ink-muted">
+            {state.batches.length} produce batches
           </p>
         </div>
 
         <div className="col-span-2 flex flex-col justify-center sm:col-span-4 lg:col-span-1">
           <p className="text-[11px] font-bold uppercase tracking-wide text-ink-muted">Saved vs FIFO</p>
-          <p className="tabular-nums font-headline text-2xl font-extrabold leading-none text-safe">
+          <p
+            className={`tabular-nums font-headline text-2xl font-extrabold leading-none ${
+              kpi.saved_vs_fifo_inr >= 0 ? 'text-safe' : 'text-danger'
+            }`}
+          >
             {fmtINR(kpi.saved_vs_fifo_inr)}
           </p>
-          <p className="tabular-nums mt-0.5 text-[11px] text-ink-muted">
-            {savedPct >= 0 ? `${savedPct}% less loss` : `${Math.abs(savedPct)}% higher`} · {state.ambient_temp_c.toFixed(0)}°C / Cold {state.cold_room_temp_c.toFixed(1)}°C
+          <p className="tabular-nums mt-0.5 text-[11px] font-semibold text-ink-muted">
+            {savedPct >= 0 ? `${savedPct}% less spoilage loss` : `${Math.abs(savedPct)}% higher`}
           </p>
         </div>
       </section>
 
-      {/* Separate "Simulate a problem" panel (disruptions & Judge Mode) */}
+      {/* Simulate a Problem Strip (No Duplicate Controls) */}
       <section
         aria-label="Simulate a problem"
         className="rounded-xl border border-outline-soft bg-surface-lowest px-4 py-3 shadow-sm"
@@ -313,11 +275,10 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
               Simulate a problem
             </h2>
             <span className="text-[11px] text-ink-muted">
-              Inject delays or heat shocks to test live recovery (fair across FIFO, FEFO &amp; FreshRoute)
+              All strategies learn simultaneously at current simulation time
             </span>
           </div>
 
-          {/* No-Sensor Mode Toggle */}
           <div className="flex items-center gap-2">
             <button
               disabled={busy}
@@ -328,18 +289,17 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
                   : 'border-outline-soft bg-surface-low text-ink-muted hover:bg-surface-mid'
               }`}
             >
-              No-Sensor: {state.no_sensor_mode ? 'ON' : 'OFF'}
+              No-Sensor Mode: {state.no_sensor_mode ? 'ON' : 'OFF'}
             </button>
-            {state.weather_band && (
-              <span className="tabular-nums text-[11px] font-semibold text-ink-muted">
-                {state.weather_band.best_c.toFixed(0)}–{state.weather_band.worst_c.toFixed(0)}°C
+            {state.no_sensor_mode && state.weather_band && (
+              <span className="tabular-nums rounded bg-warning-container px-2 py-0.5 text-[11px] font-bold text-on-warning-container">
+                Band {state.weather_band.best_c.toFixed(0)}–{state.weather_band.worst_c.toFixed(0)}°C
               </span>
             )}
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Delay any truck */}
           <div className="flex items-center gap-1.5 rounded-lg border border-danger/40 bg-danger-container/35 px-2.5 py-1">
             <select
               value={problemTruck}
@@ -359,10 +319,10 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
               aria-label="Delay minutes"
               className="rounded border border-outline-soft bg-surface-lowest px-1.5 py-0.5 text-xs font-bold text-ink"
             >
-              <option value={30}>+30m</option>
-              <option value={65}>+65m</option>
-              <option value={120}>+120m</option>
-              <option value={180}>+180m</option>
+              <option value={30}>+30 min</option>
+              <option value={65}>+65 min</option>
+              <option value={120}>+120 min</option>
+              <option value={180}>+180 min</option>
             </select>
             <button
               disabled={busy}
@@ -376,20 +336,13 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
 
           <button
             disabled={busy}
-            onClick={onDelayTruck2}
-            className="flex items-center gap-1 rounded-lg border border-danger/50 bg-danger-container px-2.5 py-1.5 text-xs font-bold text-on-danger-container transition hover:opacity-90 disabled:opacity-50"
-          >
-            Quick: Delay Truck 2 (+65m)
-          </button>
-
-          <button
-            disabled={busy}
             onClick={onTempSpike}
             className="flex items-center gap-1.5 rounded-lg border border-warning bg-warning-container px-3 py-1.5 text-xs font-extrabold text-on-warning-container transition hover:opacity-90 disabled:opacity-50"
           >
             <Flame className="h-3.5 w-3.5" />
             Temp Spike (+7°C)
           </button>
+
           <button
             disabled={busy || state.cold_room_failed}
             onClick={onColdRoomFail}
@@ -401,11 +354,10 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
 
           <div className="hidden h-5 w-px bg-outline-soft xl:block" />
 
-          {/* Judge Mode Controls */}
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-ink">
             <span className="inline-flex items-center gap-1 uppercase tracking-wider text-primary">
               <Scale className="h-3.5 w-3.5" />
-              Judge Mode:
+              Custom Judge Scenario:
             </span>
             <select
               value={judgeTruck}
@@ -431,7 +383,7 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
               />
             </label>
             <label className="flex items-center gap-1.5 text-ink-muted">
-              Temp <span className="tabular-nums text-danger">{judgeTemp}°C</span>
+              Ambient <span className="tabular-nums text-danger">{judgeTemp}°C</span>
               <input
                 type="range"
                 min={10}
@@ -462,7 +414,7 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-headline text-lg font-bold leading-none text-ink">
-                Indore produce run — {mapMode === 'living' ? 'Live world' : 'Real map'}
+                Indore produce run — {mapMode === 'living' ? 'Live corridor' : 'Real map'}
               </h2>
               <span className="inline-flex items-center gap-1 rounded-full bg-primary-container px-2.5 py-0.5 text-[11px] font-bold text-on-primary-container">
                 <Sparkles className="h-3 w-3" />
@@ -477,7 +429,7 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
 
             <div className="flex items-center gap-2">
               <span className="hidden text-[11px] text-ink-muted sm:inline">
-                Click any truck, farm, warehouse, or mandi to inspect
+                Click any truck, farm, cold store, or mandi to inspect
               </span>
               <button
                 type="button"
@@ -511,77 +463,48 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
             />
           )}
 
-          {/* Fleet Header + Add Truck button */}
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-extrabold uppercase tracking-wider text-ink-muted">
-              Fleet ({state.vehicles.length} trucks)
-            </span>
-            <button
-              type="button"
-              onClick={onOpenAddTruck}
-              className="inline-flex items-center gap-1 rounded-lg border border-primary/40 bg-primary-container/40 px-2.5 py-1 text-[11px] font-extrabold text-primary hover:bg-primary hover:text-on-primary"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Add truck
-            </button>
-          </div>
-
-          {/* 4+ Live Fleet Mini Cards with "Speed up delivery" button on EVERY truck */}
+          {/* 4 Live Fleet Cards */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
             {state.vehicles.map((v) => {
               const delayed = v.delay_minutes > 0 || v.status === 'delayed' || v.status === 'breakdown';
               return (
-                <div
+                <button
                   key={v.code}
-                  className={`flex flex-col justify-between rounded-xl border p-2.5 transition hover:border-primary ${
+                  type="button"
+                  onClick={() =>
+                    inspect(
+                      v.name,
+                      `${v.vehicle_type === 'refrigerated' ? 'Refrigerated' : 'Open'} · ${v.status.toUpperCase()}`,
+                      `Temp: ${v.active_temp_c.toFixed(1)}°C · Capacity: ${v.capacity_kg} kg · Speed: ${v.avg_speed_kmh} km/h · Delay: ${Math.round(v.delay_minutes)} min.`
+                    )
+                  }
+                  className={`rounded-xl border p-2.5 text-left transition hover:border-primary ${
                     delayed ? 'border-danger/60 bg-danger-container/40' : 'border-outline-soft bg-surface-low'
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() =>
-                      inspect(
-                        v.name,
-                        `${v.vehicle_type === 'refrigerated' ? 'Refrigerated' : 'Open'} · ${v.status.toUpperCase()}`,
-                        `Temp: ${v.active_temp_c.toFixed(1)}°C · Capacity: ${v.capacity_kg} kg · Speed: ${v.avg_speed_kmh} km/h · Delay: ${Math.round(v.delay_minutes)} min.`
-                      )
-                    }
-                    className="w-full text-left"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-headline text-sm font-bold text-ink">{v.code}</span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
-                          v.vehicle_type === 'refrigerated'
-                            ? 'bg-primary-container text-on-primary-container'
-                            : 'bg-warning-container text-on-warning-container'
-                        }`}
-                      >
-                        {v.vehicle_type === 'refrigerated' ? 'Reefer' : 'Open'}
-                      </span>
-                    </div>
-                    <div className="tabular-nums mt-1 flex items-baseline justify-between">
-                      <span className="font-headline text-lg font-extrabold text-ink">{v.active_temp_c.toFixed(1)}°C</span>
-                      <span className="text-[11px] font-semibold text-ink-muted">{v.capacity_kg} kg</span>
-                    </div>
-                    <div className="mt-0.5 flex items-center justify-between text-[11px] font-bold">
-                      <span className={delayed ? 'text-danger' : 'text-safe'}>
-                        {delayed ? `DELAY +${v.delay_minutes.toFixed(0)}m` : v.status.toUpperCase()}
-                      </span>
-                      <span className="text-ink-muted">{v.avg_speed_kmh} km/h</span>
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void openSpeedup(v.code, null)}
-                    className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg border border-primary/40 bg-surface-lowest px-2 py-1 text-[11px] font-extrabold text-primary transition hover:bg-primary hover:text-on-primary disabled:opacity-50"
-                  >
-                    <Zap className="h-3 w-3" />
-                    Speed up delivery
-                  </button>
-                </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-headline text-sm font-bold text-ink">{v.code}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                        v.vehicle_type === 'refrigerated'
+                          ? 'bg-primary-container text-on-primary-container'
+                          : 'bg-warning-container text-on-warning-container'
+                      }`}
+                    >
+                      {v.vehicle_type === 'refrigerated' ? 'Reefer' : 'Open'}
+                    </span>
+                  </div>
+                  <div className="tabular-nums mt-1 flex items-baseline justify-between">
+                    <span className="font-headline text-lg font-extrabold text-ink">{v.active_temp_c.toFixed(1)}°C</span>
+                    <span className="text-[11px] font-semibold text-ink-muted">{v.capacity_kg} kg</span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between text-[11px] font-bold">
+                    <span className={delayed ? 'text-danger' : 'text-safe'}>
+                      {delayed ? `DELAY +${v.delay_minutes.toFixed(0)}m` : v.status.toUpperCase()}
+                    </span>
+                    <span className="text-ink-muted">{v.avg_speed_kmh} km/h</span>
+                  </div>
+                </button>
               );
             })}
           </div>
@@ -599,16 +522,9 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
               </h2>
               <p className="mt-0.5 text-[11px] text-ink-muted">Fresh / Sweating / Wilted · sorted by urgency</p>
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onOpenAddMaterial}
-                className="inline-flex items-center gap-1 rounded-lg border border-safe/40 bg-safe-container px-2 py-1 text-[11px] font-extrabold text-on-safe-container hover:bg-safe hover:text-on-safe"
-              >
-                <PackagePlus className="h-3.5 w-3.5" />
-                Add
-              </button>
-            </div>
+            <span className="tabular-nums rounded-full bg-surface-low px-2 py-0.5 text-[11px] font-bold text-ink-muted">
+              {state.clock_label}
+            </span>
           </div>
 
           <div className="mt-2 flex-1 divide-y divide-outline-soft/60 overflow-y-auto pr-1">
@@ -689,17 +605,6 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
                   >
                     <MessageSquare className="h-3.5 w-3.5" />
                   </button>
-                  {(b.risk_color === 'red' || b.risk_color === 'amber') && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void openSpeedup(b.assigned_vehicle_code, b.code)}
-                      title={`Speed up delivery for ${b.code}`}
-                      className="rounded-md border border-primary/40 bg-primary-container/50 p-1.5 text-primary hover:bg-primary hover:text-on-primary disabled:opacity-50"
-                    >
-                      <Zap className="h-3.5 w-3.5" />
-                    </button>
-                  )}
                 </div>
               </div>
             ))}
@@ -774,26 +679,26 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
         </section>
       </div>
 
-      {/* Temperature Chart Strip */}
+      {/* Temperature Readings Chart (3 Clean Channels + Legend) */}
       <section className="rounded-xl border border-outline-soft bg-surface-lowest p-4 shadow-sm">
-        <div className="mb-2 flex items-center justify-between">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Thermometer className="h-4 w-4 text-primary" />
             <h3 className="font-headline text-base font-bold text-ink">
-              Temperature readings (Forecast vs Actual °C)
+              Temperature Readings (°C)
             </h3>
           </div>
           <span className="text-[11px] font-semibold text-ink-muted">
-            {state.weather_mode === 'may_heatwave' ? 'May Heatwave' : 'December'} · Seed {state.seed} · Cold room{' '}
-            {state.cold_room_temp_c.toFixed(1)}°C
+            {state.weather_mode === 'may_heatwave' ? 'May Heatwave' : 'December'} · Ambient{' '}
+            {state.ambient_temp_c.toFixed(1)}°C · Cold Store {state.cold_room_temp_c.toFixed(1)}°C
           </span>
         </div>
-        <div className="h-[190px]">
+        <div className="h-[200px]">
           <ResponsiveContainer width="100%" height="100%">
             <LineChart data={tempSeries}>
               <CartesianGrid strokeDasharray="3 3" stroke="#D4E5F4" />
               <XAxis dataKey="time" stroke="#51606D" fontSize={11} />
-              <YAxis stroke="#51606D" fontSize={11} domain={[0, 'dataMax + 6']} />
+              <YAxis stroke="#51606D" fontSize={11} domain={[0, 48]} />
               <Tooltip
                 contentStyle={{
                   backgroundColor: '#FFFFFF',
@@ -803,8 +708,34 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
                   fontSize: 12,
                 }}
               />
-              <Line type="monotone" dataKey="forecast" stroke="#12499C" strokeWidth={2.5} dot={false} name="Forecast °C" />
-              <Line type="monotone" dataKey="actual" stroke="#F2A900" strokeWidth={2.5} dot={false} name="Actual °C" />
+              <Legend />
+              <Line
+                type="monotone"
+                dataKey="ambient"
+                stroke="#F2A900"
+                strokeWidth={2.5}
+                dot={{ r: 2.5 }}
+                connectNulls
+                name="Ambient / Open Trucks (°C)"
+              />
+              <Line
+                type="monotone"
+                dataKey="reefer"
+                stroke="#12499C"
+                strokeWidth={2.5}
+                dot={{ r: 2.5 }}
+                connectNulls
+                name="Reefer Trucks (°C)"
+              />
+              <Line
+                type="monotone"
+                dataKey="coldStore"
+                stroke="#14663A"
+                strokeWidth={2.5}
+                dot={{ r: 2.5 }}
+                connectNulls
+                name="Rau Cold Store (°C)"
+              />
             </LineChart>
           </ResponsiveContainer>
         </div>
@@ -814,7 +745,7 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
       {inspector && (
         <aside
           aria-live="polite"
-          className="fixed bottom-5 right-24 z-[1500] w-80 rounded-xl border-2 border-primary bg-surface-lowest p-4 shadow-xl"
+          className="fixed bottom-4 right-4 z-[1500] w-80 rounded-xl border-2 border-primary bg-surface-lowest p-4 shadow-xl"
         >
           <div className="mb-1.5 flex items-start justify-between gap-2">
             <div>
@@ -832,18 +763,6 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
           </div>
           <p className="text-xs leading-relaxed text-ink-muted">{inspector.body}</p>
         </aside>
-      )}
-
-      {/* Speed-up delivery modal (evaluates realistic options; only applies on click) */}
-      {speedupOpen && (
-        <SpeedupModal
-          loading={speedupLoading}
-          applyingId={speedupApplyingId}
-          result={speedupResult}
-          error={speedupError}
-          onApply={(opt) => void handleApplySpeedup(opt)}
-          onClose={() => setSpeedupOpen(false)}
-        />
       )}
 
       {/* Light Farmer SMS Preview Modal */}

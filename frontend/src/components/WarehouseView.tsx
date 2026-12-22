@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
-  PackagePlus,
   RefreshCw,
   Snowflake,
   Thermometer,
@@ -19,8 +18,6 @@ interface WarehouseViewProps {
     cold_capacity_kg?: number;
     restore?: boolean;
   }) => void;
-  onTriggerFailure: () => void;
-  onOpenAddMaterial: () => void;
 }
 
 const STATUS_BADGE: Record<WarehouseCompatItem['status'], { label: string; cls: string }> = {
@@ -54,19 +51,15 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
   data,
   busy,
   onUpdate,
-  onTriggerFailure,
-  onOpenAddMaterial,
 }) => {
   const wh = data?.warehouses[0] || null;
   const [setTemp, setSetTemp] = useState<number>(wh?.set_temp_c ?? 3.5);
-  const [capKg, setCapKg] = useState<number>(wh?.capacity_kg ?? 2200);
 
   useEffect(() => {
     if (wh) {
       setSetTemp(wh.set_temp_c);
-      setCapKg(wh.capacity_kg);
     }
-  }, [wh?.set_temp_c, wh?.capacity_kg]);
+  }, [wh?.set_temp_c]);
 
   if (!data || !wh) {
     return <div className="py-12 text-center text-ink-muted">Loading warehouse data...</div>;
@@ -139,7 +132,9 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
               <div className="tabular-nums mt-0.5 font-headline text-3xl font-extrabold text-safe">
                 {wh.available_kg.toFixed(0)} <span className="text-base text-ink-muted">kg</span>
               </div>
-              <div className="text-[11px] text-ink-muted">{storedCount} batches stored</div>
+              <div className="text-[11px] text-ink-muted">
+                {storedCount} {storedCount === 1 ? 'batch' : 'batches'} stored
+              </div>
             </div>
             <div>
               <div className="text-[11px] font-bold uppercase text-ink-muted">Ambient Outside</div>
@@ -180,10 +175,10 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
         <div className="rounded-xl border border-outline-soft bg-surface-lowest p-5 shadow-sm lg:col-span-5">
           <div className="flex items-center gap-2 font-headline text-base font-bold text-ink">
             <Thermometer className="h-4 w-4 text-primary" />
-            Warehouse Controls (Re-plans for Approval)
+            Cold Store Temperature Control
           </div>
           <p className="mt-1 text-xs text-ink-muted">
-            Adjust chamber temperature (e.g., try 13°C to unlock Banana/Tomato/Potato storage!) or capacity and propose a new plan.
+            Adjust chamber temperature (e.g., 13°C unlocks Banana/Tomato/Potato storage within {wh.capacity_kg.toFixed(0)} kg physical capacity) and propose a new plan.
           </p>
 
           <div className="mt-4 space-y-4">
@@ -208,22 +203,6 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
               </div>
             </div>
 
-            <div>
-              <div className="flex justify-between text-xs font-bold text-ink">
-                <span>Capacity (kg)</span>
-                <span className="tabular-nums text-safe">{capKg.toFixed(0)} kg</span>
-              </div>
-              <input
-                type="range"
-                min={500}
-                max={6000}
-                step={100}
-                value={capKg}
-                onChange={(e) => setCapKg(Number(e.target.value))}
-                className="mt-1.5 w-full accent-safe"
-              />
-            </div>
-
             <div className="flex flex-wrap gap-2 pt-1">
               <button
                 disabled={busy}
@@ -231,7 +210,6 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                   onUpdate({
                     location_code: wh.code,
                     cold_temp_c: setTemp,
-                    cold_capacity_kg: capKg,
                   })
                 }
                 className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-extrabold text-on-primary hover:opacity-95 disabled:opacity-50"
@@ -240,7 +218,7 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                 Apply &amp; Propose Re-plan
               </button>
 
-              {wh.failed ? (
+              {wh.failed && (
                 <button
                   disabled={busy}
                   onClick={() =>
@@ -253,15 +231,6 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
                 >
                   <Snowflake className="h-3.5 w-3.5" />
                   Restore Compressor
-                </button>
-              ) : (
-                <button
-                  disabled={busy}
-                  onClick={onTriggerFailure}
-                  className="flex items-center gap-1.5 rounded-lg border border-danger bg-danger-container px-3 py-2 text-xs font-bold text-on-danger-container hover:opacity-90 disabled:opacity-50"
-                >
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                  Simulate Outage
                 </button>
               )}
             </div>
@@ -280,15 +249,6 @@ export const WarehouseView: React.FC<WarehouseViewProps> = ({
               Every batch checked against {wh.name} chilling limit ({wh.effective_temp_c.toFixed(1)}°C), ethylene flags, and free capacity.
             </p>
           </div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={onOpenAddMaterial}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-safe px-3.5 py-2 text-xs font-extrabold text-on-safe hover:opacity-95 disabled:opacity-50"
-          >
-            <PackagePlus className="h-4 w-4" />
-            Add warehouse material
-          </button>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">

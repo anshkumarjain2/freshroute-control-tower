@@ -802,59 +802,6 @@ class SimulationManager:
             auto_apply=False,
         )
 
-    def evaluate_speedup(
-        self,
-        db: Session,
-        vehicle_code: str | None = None,
-        batch_code: str | None = None,
-    ) -> dict:
-        """Evaluate realistic speed-up options without changing the active plan."""
-        from app.expedite import evaluate_speedup_options, strip_option_meta
-
-        self.ensure_initialized(db)
-        active = self._get_latest_plan(db, "freshroute", approval_status="applied")
-        if not active:
-            raise ValueError("No active FreshRoute plan found.")
-        res = evaluate_speedup_options(
-            db=db,
-            active_plan=active,
-            sim_time_min=self.sim_time_min,
-            weather_mode=self.weather_mode,
-            ambient_spike_delta_c=self.ambient_spike_delta_c,
-            cold_room_failed=self.cold_room_failed,
-            target_vehicle_code=vehicle_code,
-            target_batch_code=batch_code,
-        )
-        return strip_option_meta(res)
-
-    def apply_speedup(
-        self,
-        db: Session,
-        option_id: str,
-        vehicle_code: str | None = None,
-        batch_code: str | None = None,
-    ) -> dict:
-        """Apply a user-chosen speed-up option as a new applied plan version."""
-        from app.expedite import apply_speedup_option
-
-        self.ensure_initialized(db)
-        active = self._get_latest_plan(db, "freshroute", approval_status="applied")
-        if not active:
-            raise ValueError("No active FreshRoute plan found.")
-        new_plan, info = apply_speedup_option(
-            db=db,
-            active_plan=active,
-            sim_time_min=self.sim_time_min,
-            weather_mode=self.weather_mode,
-            ambient_spike_delta_c=self.ambient_spike_delta_c,
-            cold_room_failed=self.cold_room_failed,
-            option_id=option_id,
-            target_vehicle_code=vehicle_code,
-            target_batch_code=batch_code,
-        )
-        self.plan_version = new_plan.version
-        return {"applied": info, "state": self.get_state(db)}
-
     def get_state(self, db: Session) -> dict:
         self.ensure_initialized(db)
         best_amb, _exp_amb, worst_amb = weather_profile_band(self.sim_time_min, self.weather_mode)

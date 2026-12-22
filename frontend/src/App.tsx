@@ -4,20 +4,14 @@ import {
   BarChart3,
   CalendarClock,
   CheckCircle2,
-  LogIn,
-  LogOut,
   Pause,
   Play,
   RotateCcw,
   Snowflake,
-  Sparkles,
   Sun,
-  User,
   Warehouse,
 } from 'lucide-react';
-import type { Session } from '@supabase/supabase-js';
 import { api } from './api';
-import { supabase } from './lib/supabase';
 import type {
   AgentRunItem,
   AppState,
@@ -27,14 +21,11 @@ import type {
   PlanViewResponse,
   WarehousesResponse,
 } from './types';
-import { AuthGate } from './components/AuthGate';
 import { ControlTower } from './components/ControlTower';
 import { PlanView } from './components/PlanView';
 import { WarehouseView } from './components/WarehouseView';
 import { CompareView } from './components/CompareView';
 import { useVoiceAssistant } from './components/VoiceBar';
-import { TruckChatWidget, type ChatMessage } from './components/TruckChatWidget';
-import { AddMaterialModal, AddTruckModal } from './components/AddAssetModals';
 
 type TabKey = 'tower' | 'plan' | 'warehouses' | 'compare';
 
@@ -55,44 +46,8 @@ export default function App() {
   const [benchmarkBusy, setBenchmarkBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
-  const [guestMode, setGuestMode] = useState(false);
-  const [showAuthModal, setShowAuthModal] = useState(false);
-  const [animationsOff, setAnimationsOff] = useState(false);
-  const [speedupRequest, setSpeedupRequest] = useState<{
-    vehicle_code?: string | null;
-    batch_code?: string | null;
-    nonce: number;
-  } | null>(null);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-  const [showAddTruck, setShowAddTruck] = useState(false);
-  const [showAddMaterial, setShowAddMaterial] = useState(false);
 
   const warnedRef = useRef<Set<string>>(new Set());
-
-  // Listen for Supabase Auth session changes
-  useEffect(() => {
-    if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session ?? null);
-    });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession ?? null);
-      if (nextSession) {
-        setShowAuthModal(false);
-        setGuestMode(false);
-      }
-    });
-    return () => {
-      listener.subscription.unsubscribe();
-    };
-  }, []);
-
-  const handleSignOut = async () => {
-    if (supabase) await supabase.auth.signOut();
-    setSession(null);
-    setGuestMode(true);
-  };
 
   const refreshAll = useCallback(async () => {
     try {
@@ -161,27 +116,9 @@ export default function App() {
   const handleAgentCommand = useCallback(async (text: string, trigger: 'command' | 'voice' = 'command') => {
     setAgentSending(true);
     setError(null);
-    setChatMessages((prev) => [
-      ...prev,
-      {
-        id: `u-${Date.now()}-${Math.random()}`,
-        sender: 'user',
-        text,
-        meta: trigger === 'voice' ? 'Voice' : 'Typed',
-      },
-    ]);
     try {
       const res = await api.sendAgentCommand(text, trigger);
       setState(res.state);
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}-${Math.random()}`,
-          sender: 'assistant',
-          text: res.reply,
-          meta: `${res.route_taken} · ${res.tool_name || 'reply'}`,
-        },
-      ]);
       if (res.needs_confirmation && res.pending_tool === 'reset_demo') {
         setConfirmReset(true);
       }
@@ -192,14 +129,6 @@ export default function App() {
         if (act === 'speed' && typeof res.ui_arguments?.speed === 'number') {
           setSpeed(res.ui_arguments.speed);
         }
-      }
-      if (res.ui_control === 'open_speedup') {
-        setTab('tower');
-        setSpeedupRequest({
-          vehicle_code: (res.ui_arguments?.vehicle_code as string | null) ?? null,
-          batch_code: (res.ui_arguments?.batch_code as string | null) ?? null,
-          nonce: Date.now(),
-        });
       }
       if (res.open_screen) {
         setTab(res.open_screen);
@@ -291,66 +220,6 @@ export default function App() {
     }
   };
 
-  const handleAddTruck = async (payload: {
-    code: string;
-    name: string;
-    vehicle_type: 'refrigerated' | 'open';
-    capacity_kg: number;
-    avg_speed_kmh: number;
-  }) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await api.upsertVehicle(payload);
-      setState(res.state);
-      const [p, wh, c] = await Promise.all([api.getPlan(), api.getWarehouses(), api.getCompare()]);
-      setPlanView(p);
-      setWarehouses(wh);
-      setCompare(c);
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `a-trk-${Date.now()}`,
-          sender: 'assistant',
-          text: `Added ${payload.name} (${payload.code}, ${payload.capacity_kg} kg, ${payload.avg_speed_kmh} km/h limit). It is now available in the fleet and Speed-Up engine.`,
-          meta: 'Fleet updated',
-        },
-      ]);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleAddMaterial = async (payload: {
-    code: string;
-    crop_code: string;
-    origin_code: string;
-    weight_kg: number;
-    harvest_age_hours: number;
-  }) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await api.upsertBatch(payload);
-      setState(res.state);
-      const [p, wh, c] = await Promise.all([api.getPlan(), api.getWarehouses(), api.getCompare()]);
-      setPlanView(p);
-      setWarehouses(wh);
-      setCompare(c);
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: `a-bat-${Date.now()}`,
-          sender: 'assistant',
-          text: `Added material batch ${payload.code} (${payload.weight_kg} kg ${payload.crop_code}) at ${payload.origin_code}. Checked by Q10 shelf-life & Warehouse compatibility matrix.`,
-          meta: 'Material added',
-        },
-      ]);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleReset = async (weatherMode?: 'may_heatwave' | 'december') => {
     setConfirmReset(false);
     setPlaying(false);
@@ -398,14 +267,13 @@ export default function App() {
       : 0;
 
   return (
-    <div className={`min-h-screen bg-surface font-body text-ink ${animationsOff ? 'animations-off' : ''}`}>
-      {/* Bright Indian Truck-Art Top Control Bar */}
+    <div className="min-h-screen bg-surface font-body text-ink">
+      {/* Clean Bright Top Control Bar */}
       <header className="sticky top-0 z-[1000] border-b border-outline-soft bg-surface-lowest/95 backdrop-blur">
         <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
           {/* Logo + Nav */}
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2.5">
-              {/* Hand-painted mini truck emblem */}
               <svg width="38" height="26" viewBox="0 0 34 24" fill="none" aria-hidden="true">
                 <rect x="2" y="4" width="20" height="14" rx="3" fill="#12499C" />
                 <rect x="4" y="6" width="16" height="4" rx="1" fill="#F2A900" />
@@ -419,7 +287,7 @@ export default function App() {
                   FreshRoute Indore
                 </h1>
                 <p className="mt-0.5 text-[11px] font-medium leading-none text-ink-muted">
-                  Living produce control tower
+                  Shelf-life aware produce dispatch
                 </p>
               </div>
             </div>
@@ -463,20 +331,6 @@ export default function App() {
                 FIFO beat {fifoBeatPct >= 0 ? `+${fifoBeatPct}%` : `${fifoBeatPct}%`}
               </span>
             )}
-
-            <button
-              type="button"
-              onClick={() => setAnimationsOff((off) => !off)}
-              aria-pressed={animationsOff}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
-                animationsOff
-                  ? 'border-warning bg-warning-container text-on-warning-container'
-                  : 'border-outline-soft bg-surface-lowest text-ink hover:bg-surface-low'
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              {animationsOff ? 'Animations on' : 'Animations off'}
-            </button>
 
             {state && (
               <div className="tabular-nums rounded-lg border border-outline-soft bg-surface-low px-2.5 py-1 text-xs font-extrabold text-ink">
@@ -523,12 +377,13 @@ export default function App() {
             <select
               value={speed}
               onChange={(e) => setSpeed(Number(e.target.value))}
+              aria-label="Simulation speed"
               className="rounded-lg border border-outline-soft bg-surface-lowest px-2 py-1 text-xs font-bold text-ink"
             >
-              <option value={5}>5m/s</option>
-              <option value={10}>10m/s</option>
-              <option value={20}>20m/s</option>
-              <option value={35}>35m/s</option>
+              <option value={5}>5 min/s</option>
+              <option value={10}>10 min/s</option>
+              <option value={20}>20 min/s</option>
+              <option value={35}>35 min/s</option>
             </select>
 
             <button
@@ -539,30 +394,6 @@ export default function App() {
               <RotateCcw className="h-3.5 w-3.5" />
               Reset
             </button>
-
-            {session ? (
-              <div className="flex items-center gap-1.5 rounded-lg border border-safe/40 bg-safe-container px-2.5 py-1 text-[11px]">
-                <User className="h-3.5 w-3.5 text-safe" />
-                <span className="max-w-[120px] truncate font-bold text-on-safe-container">
-                  {session.user.email}
-                </span>
-                <button
-                  onClick={() => void handleSignOut()}
-                  title="Sign out"
-                  className="rounded p-0.5 text-on-safe-container hover:bg-safe/20"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={() => setShowAuthModal(true)}
-                className="flex items-center gap-1 rounded-lg border border-primary/40 bg-primary-container px-2.5 py-1 text-xs font-bold text-on-primary-container hover:opacity-90"
-              >
-                <LogIn className="h-3.5 w-3.5" />
-                {guestMode ? 'Sign In' : 'Login'}
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -605,7 +436,6 @@ export default function App() {
             onSendCommand={(text) => void handleAgentCommand(text, 'command')}
             onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
             onRejectPlan={() => void handleAction(() => api.rejectPlan(state.proposed_plan?.id))}
-            onDelayTruck2={() => void handleAgentCommand('Truck 2 delayed 65 minutes', 'command')}
             onDelayVehicle={(veh, delayMin) =>
               void handleAgentCommand(`${veh} delayed ${delayMin} minutes`, 'command')
             }
@@ -617,19 +447,6 @@ export default function App() {
             onToggleNoSensor={(enabled) =>
               void handleAction(() => api.setNoSensorMode(enabled))
             }
-            onSpeedupApplied={(nextState) => {
-              setState(nextState);
-              void Promise.all([api.getPlan(), api.getWarehouses(), api.getCompare()]).then(
-                ([p, wh, c]) => {
-                  setPlanView(p);
-                  setWarehouses(wh);
-                  setCompare(c);
-                }
-              );
-            }}
-            speedupRequest={speedupRequest}
-            onOpenAddTruck={() => setShowAddTruck(true)}
-            onOpenAddMaterial={() => setShowAddMaterial(true)}
           />
         ) : tab === 'plan' ? (
           <PlanView
@@ -643,8 +460,6 @@ export default function App() {
             data={warehouses}
             busy={busy}
             onUpdate={(payload) => void handleWarehouseUpdate(payload)}
-            onTriggerFailure={() => void handleAgentCommand('Cold room failure', 'command')}
-            onOpenAddMaterial={() => setShowAddMaterial(true)}
           />
         ) : (
           <CompareView
@@ -656,72 +471,7 @@ export default function App() {
         )}
       </main>
 
-      {/* Global Floating Mini Truck Chatbot + Agent + Voice Assistant (Bottom-Right) */}
-      {state && (
-        <TruckChatWidget
-          runs={runs}
-          messages={chatMessages}
-          llmConfigured={Boolean(state.llm_configured)}
-          llmModel={state.llm_model || 'gemini/gemini-3.6-flash'}
-          proposedPlan={state.proposed_plan}
-          activePlan={state.active_plan}
-          sending={agentSending}
-          caption={voice.caption}
-          listening={voice.listening}
-          voiceLang={voice.voiceLang}
-          muted={voice.muted}
-          onToggleLang={voice.toggleLang}
-          onToggleMute={voice.toggleMute}
-          onStartTalk={voice.startTalk}
-          onStopTalk={voice.stopTalk}
-          onStopSpeaking={voice.stopSpeaking}
-          onSendCommand={(text) => void handleAgentCommand(text, 'command')}
-          onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
-          onRejectPlan={() => void handleAction(() => api.rejectPlan(state.proposed_plan?.id))}
-          onOpenAddTruck={() => setShowAddTruck(true)}
-          onOpenAddMaterial={() => setShowAddMaterial(true)}
-        />
-      )}
-
-      {/* Add Truck Modal */}
-      {showAddTruck && state && (
-        <AddTruckModal
-          existingCount={state.vehicles.length}
-          busy={busy}
-          onSubmit={handleAddTruck}
-          onClose={() => setShowAddTruck(false)}
-        />
-      )}
-
-      {/* Add Warehouse Material / Batch Modal */}
-      {showAddMaterial && state && (
-        <AddMaterialModal
-          existingCount={state.batches.length}
-          crops={crops}
-          locations={state.locations}
-          busy={busy}
-          defaultLocationCode={tab === 'warehouses' ? 'cold_rau' : undefined}
-          onSubmit={handleAddMaterial}
-          onClose={() => setShowAddMaterial(false)}
-        />
-      )}
-
-      {/* Supabase Login / Signup Modal (with Guest Demo Mode option) */}
-      {(showAuthModal || (!session && !guestMode)) && (
-        <AuthGate
-          onContinueGuest={() => {
-            setGuestMode(true);
-            setShowAuthModal(false);
-          }}
-          onAuthenticated={() => {
-            setGuestMode(false);
-            setShowAuthModal(false);
-          }}
-          onClose={showAuthModal ? () => setShowAuthModal(false) : undefined}
-        />
-      )}
-
-      {/* Light Confirmation Dialog before Reset Demo */}
+      {/* Confirmation Dialog before Reset Demo */}
       {confirmReset && (
         <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-ink/40 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl border border-outline-soft bg-surface-lowest p-5 shadow-2xl">

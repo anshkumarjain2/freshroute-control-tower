@@ -29,6 +29,7 @@ from app.shelf_life import (
     integrate_life_used,
     remaining_hours,
     risk_tier,
+    vehicle_temp_c,
 )
 
 logger = logging.getLogger(__name__)
@@ -537,30 +538,34 @@ def reset_and_seed_db(
             )
         )
 
-    # Seed cold store reading
+    # Seed clean morning baseline time series (05:30 to 06:00) for Ambient, Reefer, and Cold Store
     cold_store = locs_by_code["cold_rau"]
-    db.add(
-        TemperatureReading(
-            location_id=cold_store.id,
-            sim_time_min=0.0,
-            forecast_temp_c=cold_store.cold_temp_c or 3.5,
-            actual_temp_c=cold_store.cold_temp_c or 3.5,
-            source="cold_store",
-        )
-    )
-
-    # Seed vehicle temperature readings
-    for veh in vehs_by_code.values():
-        t_val = veh.active_temp_c if veh.active_temp_c is not None else amb_now
+    cold_t = cold_store.cold_temp_c or 3.5
+    for t_step in (-30.0, -20.0, -10.0, 0.0):
+        amb_step = round(ambient_temp_c(t_step, weather_mode), 1)
         db.add(
             TemperatureReading(
-                vehicle_id=veh.id,
-                sim_time_min=0.0,
-                forecast_temp_c=t_val,
-                actual_temp_c=t_val,
-                source="sensor_sim",
+                location_id=cold_store.id,
+                sim_time_min=t_step,
+                forecast_temp_c=cold_t,
+                actual_temp_c=cold_t,
+                source="cold_store",
             )
         )
+        for veh in vehs_by_code.values():
+            v_t = round(
+                vehicle_temp_c(veh.vehicle_type, veh.target_temp_c, amb_step, 0.0),
+                1,
+            )
+            db.add(
+                TemperatureReading(
+                    vehicle_id=veh.id,
+                    sim_time_min=t_step,
+                    forecast_temp_c=v_t,
+                    actual_temp_c=round(v_t + rng.uniform(-0.4, 0.6), 1),
+                    source="sensor_sim",
+                )
+            )
 
     db.add(
         Event(
