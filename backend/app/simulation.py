@@ -1,0 +1,786 @@
+"""Live simulation engine, shock events, fair re-planning, and DB persistence."""
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import asdict
+from sqlalchemy.orm import Session
+
+from app.cli_compare import build_context_from_db
+from app.config import settings
+from app.models import (
+    Batch,
+    Event,
+    Location,
+    Plan,
+    PlanStop,
+    TemperatureReading,
+    Vehicle,
+)
+from app.planner import (
+    BatchData,
+    BatchOutcome,
+    PlanResult,
+    PlannedStop,
+    ScenarioContext,
+    compare_all_strategies,
+)
+from app.seed import _crop_to_params, reset_and_seed_db
+from app.shelf_life import (
+    ambient_temp_c,
+    delivery_loss_fraction,
+    integrate_constant_temp,
+    remaining_hours,
+    remaining_pct,
+    risk_tier,
+    urgency_score,
+    vehicle_temp_c,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _persist_plan(
+    db: Session,
+    pr: PlanResult,
+    version: int,
+    is_baseline: bool,
+    parent_plan_id: int | None = None,
+    priority_gain_inr: float = 0.0,
+    rescue_gain_inr: float = 0.0,
+) -> Plan:
+    summary = {
+        "cold_store_used_kg": pr.cold_store_used_kg,
+        "cold_store_capacity_kg": pr.cold_store_capacity_kg,
+        "cold_store_batches": pr.cold_store_batches,
+        "secondary_rescued_batches": pr.secondary_rescued_batches,
+        "later_trip_batches": pr.later_trip_batches,
+        "total_gross_value_inr": pr.total_gross_value_inr,
+        "vehicle_trip_loads": pr.vehicle_trip_loads,
+        "outcomes": [asdict(o) for o in pr.outcomes],
+        "decision_log": pr.decision_log,
+    }
+    plan = Plan(
+        strategy=pr.strategy,
+        version=version,
+        is_baseline=is_baseline,
+        parent_plan_id=parent_plan_id,
+        scenario_seed=pr.seed,
+        weather_mode=pr.weather_mode,
+        sim_time_min=pr.sim_time_min,
+        solver_used=pr.solver_used,
+        total_distance_km=pr.total_distance_km,
+        total_spoiled_kg=pr.total_spoiled_kg,
+        total_loss_inr=pr.total_loss_inr,
+        total_recovered_inr=pr.total_recovered_inr,
+        avg_harvest_to_delivery_min=pr.avg_harvest_to_delivery_min,
+        high_risk_harvest_to_delivery_min=pr.high_risk_harvest_to_delivery_min,
+        safe_delivery_pct=pr.safe_delivery_pct,
+        priority_gain_inr=priority_gain_inr,
+        rescue_gain_inr=rescue_gain_inr,
+        computation_ms=pr.computation_ms,
+        summary_json=json.dumps(summary),
+    )
+    db.add(plan)
+    db.flush()
+
+    for s in pr.stops:
+        db.add(
+            PlanStop(
+                plan_id=plan.id,
+                vehicle_id=s.vehicle_id,
+                trip_index=s.trip_index,
+                stop_seq=s.stop_seq,
+                location_id=s.location_id,
+                batch_id=s.batch_id,
+                action=s.action,
+                eta_min=s.eta_min,
+                actual_arrival_min=s.actual_arrival_min,
+                load_after_kg=s.load_after_kg,
+                is_completed=s.is_completed,
+                decision_reason=s.decision_reason,
+                predicted_remaining_pct=s.predicted_remaining_pct,
+                actual_remaining_pct=s.actual_remaining_pct,
+                loss_pct=s.loss_pct,
+                spoiled_kg=s.spoiled_kg,
+                loss_inr=s.loss_inr,
+                recovered_inr=s.recovered_inr,
+            )
+        )
+    db.commit()
+    db.refresh(plan)
+    return plan
+
+
+def _serialize_plan_row(plan: Plan | None, locs_by_id: dict[int, Location], vehs_by_id: dict[int, Vehicle], batches_by_id: dict[int, Batch]) -> dict | None:
+    if not plan:
+        return None
+    summary = json.loads(plan.summary_json or "{}")
+    stops_out = []
+    for st in plan.stops:
+        loc = locs_by_id.get(st.location_id)
+        veh = vehs_by_id.get(st.vehicle_id)
+        bat = batches_by_id.get(st.batch_id) if st.batch_id else None
+        stops_out.append(
+            {
+                "id": st.id,
+                "vehicle_id": st.vehicle_id,
+                "vehicle_code": veh.code if veh else "",
+                "vehicle_name": veh.name if veh else "",
+                "trip_index": st.trip_index,
+                "stop_seq": st.stop_seq,
+                "location_id": st.location_id,
+                "location_code": loc.code if loc else "",
+                "location_name": loc.name if loc else "",
+                "lat": loc.lat if loc else 0.0,
+                "lon": loc.lon if loc else 0.0,
+                "batch_id": st.batch_id,
+                "batch_code": bat.code if bat else None,
+                "crop_name": bat.crop.name if bat else None,
+                "action": st.action,
+                "eta_min": st.eta_min,
+                "actual_arrival_min": st.actual_arrival_min,
+                "load_after_kg": st.load_after_kg,
+                "is_completed": st.is_completed,
+                "decision_reason": st.decision_reason,
+                "predicted_remaining_pct": st.predicted_remaining_pct,
+                "actual_remaining_pct": st.actual_remaining_pct,
+                "loss_pct": st.loss_pct,
+                "spoiled_kg": st.spoiled_kg,
+                "loss_inr": st.loss_inr,
+                "recovered_inr": st.recovered_inr,
+            }
+        )
+    return {
+        "id": plan.id,
+        "strategy": plan.strategy,
+        "version": plan.version,
+        "is_baseline": plan.is_baseline,
+        "parent_plan_id": plan.parent_plan_id,
+        "scenario_seed": plan.scenario_seed,
+        "weather_mode": plan.weather_mode,
+        "sim_time_min": plan.sim_time_min,
+        "solver_used": plan.solver_used,
+        "total_distance_km": plan.total_distance_km,
+        "total_spoiled_kg": plan.total_spoiled_kg,
+        "total_loss_inr": plan.total_loss_inr,
+        "total_recovered_inr": plan.total_recovered_inr,
+        "avg_harvest_to_delivery_min": plan.avg_harvest_to_delivery_min,
+        "high_risk_harvest_to_delivery_min": plan.high_risk_harvest_to_delivery_min,
+        "safe_delivery_pct": plan.safe_delivery_pct,
+        "priority_gain_inr": plan.priority_gain_inr,
+        "rescue_gain_inr": plan.rescue_gain_inr,
+        "computation_ms": plan.computation_ms,
+        "cold_store_used_kg": summary.get("cold_store_used_kg", 0.0),
+        "cold_store_capacity_kg": summary.get("cold_store_capacity_kg", 0.0),
+        "cold_store_batches": summary.get("cold_store_batches", []),
+        "secondary_rescued_batches": summary.get("secondary_rescued_batches", []),
+        "later_trip_batches": summary.get("later_trip_batches", []),
+        "total_gross_value_inr": summary.get("total_gross_value_inr", 0.0),
+        "vehicle_trip_loads": summary.get("vehicle_trip_loads", []),
+        "outcomes": summary.get("outcomes", []),
+        "decision_log": summary.get("decision_log", []),
+        "stops": stops_out,
+        "created_at": plan.created_at.isoformat() if plan.created_at else None,
+    }
+
+
+class SimulationManager:
+    """Maintains live demo simulation state backed by SQLite/PostgreSQL."""
+
+    def __init__(self) -> None:
+        self.seed: int = settings.default_seed
+        self.weather_mode: str = settings.default_weather_mode
+        self.sim_time_min: float = 0.0
+        self.plan_version: int = 1
+        self.cold_room_failed: bool = False
+        self.ambient_spike_delta_c: float = 0.0
+        self.truck2_delay_min: float = 0.0
+        self.last_temp_log_min: float = -10.0
+
+    def ensure_initialized(self, db: Session) -> None:
+        if db.query(Batch).count() == 0 or db.query(Plan).count() == 0:
+            self.reset(db, seed=self.seed, weather_mode=self.weather_mode)
+
+    def reset(self, db: Session, seed: int | None = None, weather_mode: str | None = None) -> dict:
+        self.seed = seed if seed is not None else settings.default_seed
+        self.weather_mode = weather_mode if weather_mode is not None else settings.default_weather_mode
+        self.sim_time_min = 0.0
+        self.plan_version = 1
+        self.cold_room_failed = False
+        self.ambient_spike_delta_c = 0.0
+        self.truck2_delay_min = 0.0
+        self.last_temp_log_min = 0.0
+
+        info = reset_and_seed_db(db, seed=self.seed, weather_mode=self.weather_mode, clear_benchmarks=False)
+        ctx = build_context_from_db(db, seed=self.seed, weather_mode=self.weather_mode)
+        comp = compare_all_strategies(ctx, use_ortools=True)
+        attr = comp["attribution"]
+
+        for strat in ("fifo", "fefo", "freshroute_priority", "freshroute"):
+            _persist_plan(
+                db=db,
+                pr=comp[strat],
+                version=1,
+                is_baseline=True,
+                priority_gain_inr=attr["priority_gain_inr"] if strat == "freshroute" else 0.0,
+                rescue_gain_inr=attr["rescue_gain_inr"] if strat == "freshroute" else 0.0,
+            )
+
+        # Assign initial batch destination pointers from FreshRoute v1
+        fr = comp["freshroute"]
+        batches_by_id = {b.id: b for b in db.query(Batch).all()}
+        for o in fr.outcomes:
+            b = batches_by_id.get(o.batch_id)
+            if b:
+                b.assigned_destination_id = o.destination_id
+                b.assigned_vehicle_id = o.vehicle_id
+        db.commit()
+
+        logger.info("Simulation reset complete: seed=%s weather=%s version=1", self.seed, self.weather_mode)
+        return info
+
+    def _get_latest_plan(self, db: Session, strategy: str, baseline_only: bool = False) -> Plan | None:
+        q = db.query(Plan).filter(Plan.strategy == strategy)
+        if baseline_only:
+            q = q.filter(Plan.is_baseline.is_(True))
+        return q.order_by(Plan.version.desc(), Plan.id.desc()).first()
+
+    def tick(self, db: Session, delta_minutes: float) -> dict:
+        self.ensure_initialized(db)
+        if delta_minutes <= 0:
+            return self.get_state(db)
+
+        old_t = self.sim_time_min
+        new_t = min(old_t + delta_minutes, 16 * 60.0)
+        self.sim_time_min = new_t
+        amb = ambient_temp_c(new_t, self.weather_mode) + self.ambient_spike_delta_c
+
+        active_plan = self._get_latest_plan(db, "freshroute")
+        locs_by_id = {l.id: l for l in db.query(Location).all()}
+        vehs_by_id = {v.id: v for v in db.query(Vehicle).all()}
+        batches_by_id = {b.id: b for b in db.query(Batch).all()}
+        mandi = next((l for l in locs_by_id.values() if l.code == "mandi_choithram"), None)
+
+        # Advance vehicle positions and stop completions along FreshRoute plan
+        if active_plan:
+            stops_by_veh: dict[int, list[PlanStop]] = {}
+            for st in active_plan.stops:
+                stops_by_veh.setdefault(st.vehicle_id, []).append(st)
+
+            for vid, vstops in stops_by_veh.items():
+                veh = vehs_by_id.get(vid)
+                if not veh:
+                    continue
+                vstops.sort(key=lambda s: s.stop_seq)
+                # Mark completed stops
+                for st in vstops:
+                    arr_t = st.actual_arrival_min if st.actual_arrival_min is not None else st.eta_min
+                    if arr_t <= new_t and not st.is_completed:
+                        st.is_completed = True
+                        if st.batch_id and st.batch_id in batches_by_id:
+                            bat = batches_by_id[st.batch_id]
+                            if st.action == "pickup":
+                                bat.status = "loaded"
+                                bat.assigned_vehicle_id = vid
+                            elif st.action.startswith("dropoff"):
+                                bat.delivered_at_min = arr_t
+                                bat.loss_pct = st.loss_pct
+                                bat.recovered_inr = st.recovered_inr
+                                if st.action == "dropoff_cold_store":
+                                    bat.status = "cold_stored"
+                                elif st.action == "dropoff_secondary":
+                                    bat.status = "rescued"
+                                else:
+                                    bat.status = "delivered"
+                                if st.actual_remaining_pct is not None:
+                                    bat.current_life_used = max(0.0, 1.0 - st.actual_remaining_pct / 100.0)
+
+                # Interpolate live lat/lon between last completed stop and next pending stop
+                completed = [s for s in vstops if s.is_completed]
+                pending = [s for s in vstops if not s.is_completed]
+                if completed and pending:
+                    prev_s = completed[-1]
+                    next_s = pending[0]
+                    p_loc = locs_by_id.get(prev_s.location_id)
+                    n_loc = locs_by_id.get(next_s.location_id)
+                    t0 = prev_s.actual_arrival_min if prev_s.actual_arrival_min is not None else prev_s.eta_min
+                    t1 = next_s.actual_arrival_min if next_s.actual_arrival_min is not None else next_s.eta_min
+                    if p_loc and n_loc:
+                        frac = 0.0 if t1 <= t0 else max(0.0, min(1.0, (new_t - t0) / (t1 - t0)))
+                        veh.current_lat = p_loc.lat + (n_loc.lat - p_loc.lat) * frac
+                        veh.current_lon = p_loc.lon + (n_loc.lon - p_loc.lon) * frac
+                    veh.status = "delayed" if veh.delay_minutes > 0 else "en_route"
+                elif pending and mandi:
+                    next_s = pending[0]
+                    n_loc = locs_by_id.get(next_s.location_id)
+                    t0 = max(0.0, veh.delay_minutes)
+                    t1 = next_s.actual_arrival_min if next_s.actual_arrival_min is not None else next_s.eta_min
+                    if n_loc:
+                        frac = 0.0 if t1 <= t0 else max(0.0, min(1.0, (new_t - t0) / (t1 - t0)))
+                        veh.current_lat = mandi.lat + (n_loc.lat - mandi.lat) * frac
+                        veh.current_lon = mandi.lon + (n_loc.lon - mandi.lon) * frac
+                    veh.status = "delayed" if (veh.delay_minutes > 0 and new_t < t0 + 15) else "en_route"
+                elif completed and not pending:
+                    last_loc = locs_by_id.get(completed[-1].location_id) or mandi
+                    if last_loc:
+                        veh.current_lat = last_loc.lat
+                        veh.current_lon = last_loc.lon
+                    veh.status = "idle"
+
+                veh.active_temp_c = round(
+                    vehicle_temp_c(
+                        veh.vehicle_type,
+                        veh.target_temp_c,
+                        amb,
+                        self.ambient_spike_delta_c if veh.vehicle_type == "open" else self.ambient_spike_delta_c * 0.25,
+                    ),
+                    1,
+                )
+
+        # Advance shelf-life for batches still waiting or loaded or cold-stored
+        cold_loc = next((l for l in locs_by_id.values() if l.code == "cold_rau"), None)
+        cold_temp_now = (amb - 4.0) if self.cold_room_failed else (cold_loc.cold_temp_c if cold_loc and cold_loc.cold_temp_c is not None else 3.5)
+        step_min = new_t - old_t
+        for bat in batches_by_id.values():
+            cparams = _crop_to_params(bat.crop)
+            if bat.status == "waiting":
+                bat.current_temp_c = round(amb - 2.0, 1)
+                bat.current_life_used = round(
+                    integrate_constant_temp(cparams, bat.current_life_used, step_min, bat.current_temp_c), 5
+                )
+            elif bat.status == "loaded" and bat.assigned_vehicle_id in vehs_by_id:
+                veh = vehs_by_id[bat.assigned_vehicle_id]
+                bat.current_temp_c = round(veh.active_temp_c if veh.active_temp_c is not None else amb, 1)
+                bat.current_life_used = round(
+                    integrate_constant_temp(cparams, bat.current_life_used, step_min, bat.current_temp_c), 5
+                )
+            elif bat.status == "cold_stored":
+                bat.current_temp_c = round(cold_temp_now, 1)
+                bat.current_life_used = round(
+                    integrate_constant_temp(cparams, bat.current_life_used, step_min, bat.current_temp_c), 5
+                )
+
+        # Record temperature log periodically (every 10 sim minutes)
+        if new_t - self.last_temp_log_min >= 10.0:
+            self.last_temp_log_min = new_t
+            if cold_loc:
+                db.add(
+                    TemperatureReading(
+                        location_id=cold_loc.id,
+                        sim_time_min=round(new_t, 1),
+                        forecast_temp_c=round(cold_loc.cold_temp_c or 3.5, 1),
+                        actual_temp_c=round(cold_temp_now, 1),
+                        source="spike_event" if self.cold_room_failed else "cold_store",
+                    )
+                )
+            for veh in vehs_by_id.values():
+                t_val = veh.active_temp_c if veh.active_temp_c is not None else amb
+                db.add(
+                    TemperatureReading(
+                        vehicle_id=veh.id,
+                        sim_time_min=round(new_t, 1),
+                        forecast_temp_c=round(t_val - (self.ambient_spike_delta_c if veh.vehicle_type == "open" else 0.0), 1),
+                        actual_temp_c=round(t_val, 1),
+                        source="spike_event" if self.ambient_spike_delta_c > 0 else "sensor_sim",
+                    )
+                )
+
+        db.commit()
+        return self.get_state(db)
+
+    def replan_fair(self, db: Session, trigger_reason: str) -> dict:
+        """Re-plan ALL strategies fairly at current sim_time_min.
+
+        Completed stops remain fixed; loaded produce stays on its assigned truck.
+        """
+        self.ensure_initialized(db)
+        self.plan_version += 1
+
+        prev_fr = self._get_latest_plan(db, "freshroute")
+        locs_by_id = {l.id: l for l in db.query(Location).all()}
+        locs_by_code = {l.code: l for l in locs_by_id.values()}
+        vehs_by_id = {v.id: v for v in db.query(Vehicle).all()}
+        batches_by_id = {b.id: b for b in db.query(Batch).all()}
+
+        # Gather fixed completed stops & outcomes from FreshRoute current execution
+        fixed_stops: list[PlannedStop] = []
+        fixed_outcomes: list[BatchOutcome] = []
+        completed_batch_ids: set[int] = set()
+        if prev_fr:
+            prev_summary = json.loads(prev_fr.summary_json or "{}")
+            prev_out_map = {o["batch_id"]: o for o in prev_summary.get("outcomes", [])}
+            for st in prev_fr.stops:
+                if st.is_completed:
+                    loc = locs_by_id[st.location_id]
+                    veh = vehs_by_id[st.vehicle_id]
+                    bat = batches_by_id.get(st.batch_id) if st.batch_id else None
+                    fixed_stops.append(
+                        PlannedStop(
+                            vehicle_id=st.vehicle_id,
+                            vehicle_code=veh.code,
+                            trip_index=st.trip_index,
+                            stop_seq=st.stop_seq,
+                            location_id=st.location_id,
+                            location_code=loc.code,
+                            location_name=loc.name,
+                            batch_id=st.batch_id,
+                            batch_code=bat.code if bat else None,
+                            action=st.action,
+                            eta_min=st.eta_min,
+                            actual_arrival_min=st.actual_arrival_min or st.eta_min,
+                            load_after_kg=st.load_after_kg,
+                            is_completed=True,
+                            decision_reason=st.decision_reason,
+                            predicted_remaining_pct=st.predicted_remaining_pct,
+                            actual_remaining_pct=st.actual_remaining_pct,
+                            loss_pct=st.loss_pct,
+                            spoiled_kg=st.spoiled_kg,
+                            loss_inr=st.loss_inr,
+                            recovered_inr=st.recovered_inr,
+                        )
+                    )
+                    if st.batch_id and st.action.startswith("dropoff") and st.batch_id in prev_out_map:
+                        o_dict = prev_out_map[st.batch_id]
+                        fixed_outcomes.append(BatchOutcome(**o_dict))
+                        completed_batch_ids.add(st.batch_id)
+
+        # Build context reflecting live clock, shocks, completed stops, and locked loaded batches
+        base_ctx = build_context_from_db(
+            db,
+            seed=self.seed,
+            weather_mode=self.weather_mode,
+            sim_time_min=self.sim_time_min,
+            cold_room_failed=self.cold_room_failed,
+            ambient_spike_delta_c=self.ambient_spike_delta_c,
+            truck2_delay_min=0.0,  # already stored on Vehicle.delay_minutes
+        )
+
+        # Keep only non-completed batches for re-planning; lock loaded ones to their truck
+        remaining_batches: list[BatchData] = []
+        for b in base_ctx.batches:
+            if b.id in completed_batch_ids:
+                continue
+            orm_b = batches_by_id[b.id]
+            locked_v = orm_b.assigned_vehicle_id if orm_b.status == "loaded" else None
+            remaining_batches.append(
+                BatchData(
+                    id=b.id,
+                    code=b.code,
+                    crop=b.crop,
+                    origin_id=b.origin_id,
+                    harvest_time_min=b.harvest_time_min,
+                    weight_kg=b.weight_kg,
+                    life_used_at_plan=b.life_used_at_plan,
+                    is_high_risk=b.is_high_risk,
+                    current_temp_c=b.current_temp_c,
+                    locked_vehicle_id=locked_v,
+                )
+            )
+
+        replan_ctx = ScenarioContext(
+            seed=self.seed,
+            weather_mode=self.weather_mode,
+            sim_time_min=self.sim_time_min,
+            locations=base_ctx.locations,
+            locations_by_code=base_ctx.locations_by_code,
+            vehicles=base_ctx.vehicles,
+            batches=remaining_batches,
+            cold_room_failed=self.cold_room_failed,
+            ambient_spike_delta_c=self.ambient_spike_delta_c,
+            fixed_completed_stops=fixed_stops,
+            fixed_completed_outcomes=fixed_outcomes,
+            safe_remaining_life_pct=settings.safe_remaining_life_pct,
+        )
+
+        comp = compare_all_strategies(replan_ctx, use_ortools=True)
+        attr = comp["attribution"]
+        for strat in ("fifo", "fefo", "freshroute_priority", "freshroute"):
+            parent = self._get_latest_plan(db, strat)
+            _persist_plan(
+                db=db,
+                pr=comp[strat],
+                version=self.plan_version,
+                is_baseline=False,
+                parent_plan_id=parent.id if parent else None,
+                priority_gain_inr=attr["priority_gain_inr"] if strat == "freshroute" else 0.0,
+                rescue_gain_inr=attr["rescue_gain_inr"] if strat == "freshroute" else 0.0,
+            )
+
+        fr_new = comp["freshroute"]
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="replan",
+                title=f"Re-planned v{self.plan_version}: {trigger_reason}",
+                description=(
+                    f"All 3 strategies updated simultaneously at t={self.sim_time_min:.0f} min. "
+                    f"Kept {len(fixed_stops)} completed stops fixed. "
+                    f"FreshRoute loss: ₹{fr_new.total_loss_inr:,.0f} vs FIFO ₹{comp['fifo'].total_loss_inr:,.0f} "
+                    f"(saves ₹{attr['total_gain_vs_fifo_inr']:,.0f})."
+                ),
+                severity="info",
+            )
+        )
+        db.commit()
+        return self.get_state(db)
+
+    def trigger_delay_truck2(self, db: Session, delay_min: float = 65.0) -> dict:
+        self.ensure_initialized(db)
+        trk2 = db.query(Vehicle).filter(Vehicle.code == "TRK-2").first()
+        if not trk2:
+            raise ValueError("TRK-2 not found")
+        trk2.delay_minutes += delay_min
+        trk2.status = "delayed"
+        self.truck2_delay_min = trk2.delay_minutes
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="delay",
+                title=f"Truck 2 delayed +{delay_min:.0f} min",
+                description=(
+                    f"Refrigerated van TRK-2 reported breakdown/traffic delay on Indore Ring Road "
+                    f"(total delay {trk2.delay_minutes:.0f} min). All strategies alerted simultaneously."
+                ),
+                target_vehicle_id=trk2.id,
+                severity="critical",
+            )
+        )
+        db.commit()
+        return self.replan_fair(db, f"Truck 2 delayed +{delay_min:.0f} min")
+
+    def trigger_temp_spike(self, db: Session, delta_c: float = 7.0) -> dict:
+        self.ensure_initialized(db)
+        self.ambient_spike_delta_c += delta_c
+        amb_now = ambient_temp_c(self.sim_time_min, self.weather_mode) + self.ambient_spike_delta_c
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="temp_spike",
+                title=f"Temperature spike +{delta_c:.0f}°C",
+                description=(
+                    f"Heatwave surge pushed ambient temperature to {amb_now:.1f}°C "
+                    f"(+{self.ambient_spike_delta_c:.0f}°C above forecast). Q10 decay accelerated."
+                ),
+                severity="warning",
+            )
+        )
+        db.commit()
+        return self.replan_fair(db, f"Ambient temperature spike +{delta_c:.0f}°C")
+
+    def trigger_cold_room_failure(self, db: Session) -> dict:
+        self.ensure_initialized(db)
+        self.cold_room_failed = True
+        cold = db.query(Location).filter(Location.code == "cold_rau").first()
+        amb_now = ambient_temp_c(self.sim_time_min, self.weather_mode) + self.ambient_spike_delta_c
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="cold_room_failure",
+                title="Rau Cold Store failure!",
+                description=(
+                    f"Compressor outage at Rau Cold Store — chamber rising toward {amb_now - 4.0:.1f}°C. "
+                    f"FreshRoute blocks new cold-store diversions and re-routes to fastest buyers."
+                ),
+                target_location_id=cold.id if cold else None,
+                severity="critical",
+            )
+        )
+        db.commit()
+        return self.replan_fair(db, "Rau Cold Store failure")
+
+    def get_state(self, db: Session) -> dict:
+        self.ensure_initialized(db)
+        amb_now = ambient_temp_c(self.sim_time_min, self.weather_mode) + self.ambient_spike_delta_c
+        locs = db.query(Location).all()
+        locs_by_id = {l.id: l for l in locs}
+        vehs = db.query(Vehicle).order_by(Vehicle.code).all()
+        vehs_by_id = {v.id: v for v in vehs}
+        batches = db.query(Batch).all()
+        batches_by_id = {b.id: b for b in batches}
+
+        # Risk-ranked batches with live countdowns
+        batch_cards = []
+        for b in batches:
+            cparams = _crop_to_params(b.crop)
+            rem_h = remaining_hours(cparams, b.current_life_used, b.current_temp_c)
+            rem_p = remaining_pct(b.current_life_used)
+            tier_col, tier_lbl = risk_tier(b.current_life_used, rem_h)
+            urg = urgency_score(cparams, b.weight_kg, b.current_life_used, amb_now)
+            dest = locs_by_id.get(b.assigned_destination_id) if b.assigned_destination_id else None
+            veh = vehs_by_id.get(b.assigned_vehicle_id) if b.assigned_vehicle_id else None
+            batch_cards.append(
+                {
+                    "id": b.id,
+                    "code": b.code,
+                    "crop_name": b.crop.name,
+                    "crop_code": b.crop.code,
+                    "origin_name": b.origin_location.name,
+                    "origin_code": b.origin_location.code,
+                    "weight_kg": b.weight_kg,
+                    "value_inr": round(b.weight_kg * b.crop.price_per_kg_inr, 0),
+                    "price_per_kg_inr": b.crop.price_per_kg_inr,
+                    "harvest_age_hours": round((self.sim_time_min - b.harvest_time_min) / 60.0, 1),
+                    "current_temp_c": round(b.current_temp_c, 1),
+                    "life_used": round(b.current_life_used, 4),
+                    "remaining_pct": rem_p,
+                    "remaining_hours": round(rem_h, 2),
+                    "urgency_score": round(urg, 1),
+                    "risk_color": tier_col,
+                    "risk_label": tier_lbl,
+                    "status": b.status,
+                    "is_high_risk": b.is_high_risk,
+                    "assigned_vehicle_code": veh.code if veh else None,
+                    "assigned_destination_name": dest.name if dest else None,
+                    "chilling_limit_c": b.crop.chilling_limit_c,
+                    "ethylene_producer": b.crop.ethylene_producer,
+                    "ethylene_sensitive": b.crop.ethylene_sensitive,
+                    "farmer_name": b.farmer_name,
+                    "farmer_phone": b.farmer_phone,
+                    "loss_pct": b.loss_pct,
+                    "recovered_inr": b.recovered_inr,
+                }
+            )
+        batch_cards.sort(key=lambda x: (-x["urgency_score"], x["remaining_hours"]))
+
+        active_fr = self._get_latest_plan(db, "freshroute")
+        active_fifo = self._get_latest_plan(db, "fifo")
+        active_fefo = self._get_latest_plan(db, "fefo")
+        active_fr_p = self._get_latest_plan(db, "freshroute_priority")
+
+        fr_ser = _serialize_plan_row(active_fr, locs_by_id, vehs_by_id, batches_by_id)
+        events = [
+            {
+                "id": e.id,
+                "sim_time_min": e.sim_time_min,
+                "event_type": e.event_type,
+                "title": e.title,
+                "description": e.description,
+                "severity": e.severity,
+            }
+            for e in db.query(Event).order_by(Event.id.desc()).limit(25).all()
+        ]
+        temps = [
+            {
+                "sim_time_min": t.sim_time_min,
+                "forecast_temp_c": t.forecast_temp_c,
+                "actual_temp_c": t.actual_temp_c,
+                "source": t.source,
+                "vehicle_code": vehs_by_id[t.vehicle_id].code if t.vehicle_id in vehs_by_id else None,
+                "location_name": locs_by_id[t.location_id].name if t.location_id in locs_by_id else None,
+            }
+            for t in db.query(TemperatureReading).order_by(TemperatureReading.id.desc()).limit(60).all()
+        ]
+        temps.reverse()
+
+        cold_loc = next((l for l in locs if l.code == "cold_rau"), None)
+        cold_temp_now = (amb_now - 4.0) if self.cold_room_failed else (cold_loc.cold_temp_c if cold_loc and cold_loc.cold_temp_c is not None else 3.5)
+
+        return {
+            "seed": self.seed,
+            "weather_mode": self.weather_mode,
+            "sim_time_min": round(self.sim_time_min, 1),
+            "clock_label": f"{int((6 + self.sim_time_min // 60) % 24):02d}:{int(self.sim_time_min % 60):02d}",
+            "plan_version": self.plan_version,
+            "ambient_temp_c": round(amb_now, 1),
+            "ambient_spike_delta_c": self.ambient_spike_delta_c,
+            "cold_room_failed": self.cold_room_failed,
+            "cold_room_temp_c": round(cold_temp_now, 1),
+            "truck2_delay_min": self.truck2_delay_min,
+            "locations": [
+                {
+                    "id": l.id,
+                    "code": l.code,
+                    "name": l.name,
+                    "location_type": l.location_type,
+                    "lat": l.lat,
+                    "lon": l.lon,
+                    "cold_capacity_kg": l.cold_capacity_kg,
+                    "cold_temp_c": round(cold_temp_now, 1) if l.location_type == "cold_store" else l.cold_temp_c,
+                    "price_multiplier": l.price_multiplier,
+                    "notes": l.notes,
+                }
+                for l in locs
+            ],
+            "vehicles": [
+                {
+                    "id": v.id,
+                    "code": v.code,
+                    "name": v.name,
+                    "vehicle_type": v.vehicle_type,
+                    "capacity_kg": v.capacity_kg,
+                    "target_temp_c": v.target_temp_c,
+                    "avg_speed_kmh": v.avg_speed_kmh,
+                    "current_lat": round(v.current_lat, 5),
+                    "current_lon": round(v.current_lon, 5),
+                    "status": v.status,
+                    "delay_minutes": v.delay_minutes,
+                    "active_temp_c": round(v.active_temp_c if v.active_temp_c is not None else amb_now, 1),
+                }
+                for v in vehs
+            ],
+            "batches": batch_cards,
+            "events": events,
+            "temperature_readings": temps,
+            "active_plan": fr_ser,
+            "kpi_summary": {
+                "fifo_loss_inr": active_fifo.total_loss_inr if active_fifo else 0.0,
+                "fefo_loss_inr": active_fefo.total_loss_inr if active_fefo else 0.0,
+                "fr_priority_loss_inr": active_fr_p.total_loss_inr if active_fr_p else 0.0,
+                "freshroute_loss_inr": active_fr.total_loss_inr if active_fr else 0.0,
+                "saved_vs_fifo_inr": round((active_fifo.total_loss_inr - active_fr.total_loss_inr), 2) if (active_fifo and active_fr) else 0.0,
+                "saved_vs_fefo_inr": round((active_fefo.total_loss_inr - active_fr.total_loss_inr), 2) if (active_fefo and active_fr) else 0.0,
+                "freshroute_safe_pct": active_fr.safe_delivery_pct if active_fr else 0.0,
+                "freshroute_spoiled_kg": active_fr.total_spoiled_kg if active_fr else 0.0,
+            },
+        }
+
+    def get_plan_view(self, db: Session) -> dict:
+        self.ensure_initialized(db)
+        locs_by_id = {l.id: l for l in db.query(Location).all()}
+        vehs_by_id = {v.id: v for v in db.query(Vehicle).all()}
+        batches_by_id = {b.id: b for b in db.query(Batch).all()}
+        baseline = self._get_latest_plan(db, "freshroute", baseline_only=True)
+        current = self._get_latest_plan(db, "freshroute", baseline_only=False)
+        return {
+            "baseline": _serialize_plan_row(baseline, locs_by_id, vehs_by_id, batches_by_id),
+            "current": _serialize_plan_row(current, locs_by_id, vehs_by_id, batches_by_id),
+            "has_replanned": (current.id != baseline.id) if (current and baseline) else False,
+        }
+
+    def get_compare_view(self, db: Session) -> dict:
+        self.ensure_initialized(db)
+        locs_by_id = {l.id: l for l in db.query(Location).all()}
+        vehs_by_id = {v.id: v for v in db.query(Vehicle).all()}
+        batches_by_id = {b.id: b for b in db.query(Batch).all()}
+        strategies = {}
+        for s in ("fifo", "fefo", "freshroute_priority", "freshroute"):
+            p = self._get_latest_plan(db, s)
+            strategies[s] = _serialize_plan_row(p, locs_by_id, vehs_by_id, batches_by_id)
+
+        fifo = strategies["fifo"]
+        fefo = strategies["fefo"]
+        fr_p = strategies["freshroute_priority"]
+        fr = strategies["freshroute"]
+        priority_gain = round((fifo["total_loss_inr"] - fr_p["total_loss_inr"]), 2) if (fifo and fr_p) else 0.0
+        rescue_gain = round((fr_p["total_loss_inr"] - fr["total_loss_inr"]), 2) if (fr_p and fr) else 0.0
+        return {
+            "seed": self.seed,
+            "weather_mode": self.weather_mode,
+            "plan_version": self.plan_version,
+            "sim_time_min": round(self.sim_time_min, 1),
+            "fair_testing_note": (
+                "All strategies share identical fleet, capacity, cold store, forecast inputs, and "
+                "seeded noisy actual travel times & temperatures. All learn of delays simultaneously."
+            ),
+            "strategies": strategies,
+            "attribution": {
+                "total_gain_vs_fifo_inr": round(priority_gain + rescue_gain, 2),
+                "priority_gain_inr": priority_gain,
+                "rescue_gain_inr": rescue_gain,
+                "gain_vs_fefo_inr": round((fefo["total_loss_inr"] - fr["total_loss_inr"]), 2) if (fefo and fr) else 0.0,
+            },
+        }
+
+
+sim_manager = SimulationManager()
