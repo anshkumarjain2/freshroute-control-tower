@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 
 interface SpeechRecognitionInstance {
@@ -14,6 +14,73 @@ interface SpeechRecognitionInstance {
 
 type SpeechCtor = new () => SpeechRecognitionInstance;
 
+// Preferred warm/sweet Indian female voices across Windows Edge, Chrome, macOS, and Android
+const PREFERRED_EN_IN_FEMALE = [
+  'neerja',
+  'heera',
+  'kavya',
+  'ananya',
+  'veena',
+  'priya',
+  'raveena',
+  'aditi',
+  'google english (india)',
+];
+
+const PREFERRED_HI_IN_FEMALE = [
+  'swara',
+  'kalpana',
+  'lekha',
+  'ananya',
+  'aditi',
+  'google हिन्दी',
+  'google hindi',
+];
+
+function pickSweetIndianFemaleVoice(
+  voices: SpeechSynthesisVoice[],
+  wantHindi: boolean
+): SpeechSynthesisVoice | null {
+  if (!voices.length) return null;
+
+  const langPrefix = wantHindi ? 'hi' : 'en-in';
+  const preferredNames = wantHindi ? PREFERRED_HI_IN_FEMALE : PREFERRED_EN_IN_FEMALE;
+  const maleHints = ['prabhat', 'madhur', 'ravi', 'hemant', 'rishi', 'male', 'man', 'david', 'mark'];
+
+  const isNotMale = (v: SpeechSynthesisVoice) =>
+    !maleHints.some((m) => v.name.toLowerCase().includes(m));
+
+  // 1. Exact preferred Indian female voice name match
+  for (const hint of preferredNames) {
+    const exact = voices.find((v) => v.name.toLowerCase().includes(hint) && isNotMale(v));
+    if (exact) return exact;
+  }
+
+  // 2. Any non-male voice matching exact target locale (hi-IN / en-IN)
+  const localeMatch = voices.find(
+    (v) => v.lang.toLowerCase().startsWith(langPrefix) && isNotMale(v)
+  );
+  if (localeMatch) return localeMatch;
+
+  // 3. Female-named voice in broader language family (en-GB / en-US / hi)
+  const femaleHints = ['female', 'zira', 'aria', 'samantha', 'karen', 'moira', 'tessa', 'susan', 'jenny', 'maya'];
+  const broadPrefix = wantHindi ? 'hi' : 'en';
+  const broadFemale = voices.find(
+    (v) =>
+      v.lang.toLowerCase().startsWith(broadPrefix) &&
+      isNotMale(v) &&
+      femaleHints.some((f) => v.name.toLowerCase().includes(f))
+  );
+  if (broadFemale) return broadFemale;
+
+  // 4. Fallback to any non-male voice in language family
+  return (
+    voices.find((v) => v.lang.toLowerCase().startsWith(broadPrefix) && isNotMale(v)) ||
+    voices.find((v) => v.lang.toLowerCase().startsWith(broadPrefix)) ||
+    null
+  );
+}
+
 export function useVoiceAssistant(onTranscript: (text: string) => void) {
   const [voiceLang, setVoiceLang] = useState<'en-IN' | 'hi-IN'>('en-IN');
   const [listening, setListening] = useState(false);
@@ -23,6 +90,20 @@ export function useVoiceAssistant(onTranscript: (text: string) => void) {
   const recRef = useRef<SpeechRecognitionInstance | null>(null);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
+
+  // Preload browser voices eagerly so the first spoken reply uses the Indian female voice
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const loadVoices = () => {
+      voicesRef.current = window.speechSynthesis.getVoices();
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener?.('voiceschanged', loadVoices);
+    };
+  }, []);
 
   const stopSpeaking = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -35,16 +116,24 @@ export function useVoiceAssistant(onTranscript: (text: string) => void) {
       setCaption(text);
       if (muted || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
       window.speechSynthesis.cancel();
+
       const utt = new SpeechSynthesisUtterance(text);
-      const wantHindi = langHint === 'hi' || langHint === 'hinglish' || /[\u0900-\u097F]/.test(text);
+      const wantHindi =
+        langHint === 'hi' || langHint === 'hinglish' || /[\u0900-\u097F]/.test(text);
       utt.lang = wantHindi ? 'hi-IN' : 'en-IN';
-      // Prefer local offline OS voice when available
-      const voices = window.speechSynthesis.getVoices();
-      const localMatch =
-        voices.find((v) => v.localService && v.lang.toLowerCase().startsWith(wantHindi ? 'hi' : 'en-in')) ||
-        voices.find((v) => v.localService && v.lang.toLowerCase().startsWith(wantHindi ? 'hi' : 'en')) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith(wantHindi ? 'hi' : 'en'));
-      if (localMatch) utt.voice = localMatch;
+      // Warm, friendly, clear pacing suited for an Indian female assistant voice
+      utt.rate = 0.96;
+      utt.pitch = 1.08;
+      utt.volume = 1.0;
+
+      const available =
+        voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices();
+      const chosen = pickSweetIndianFemaleVoice(available, wantHindi);
+      if (chosen) {
+        utt.voice = chosen;
+        utt.lang = chosen.lang;
+      }
+
       window.speechSynthesis.speak(utt);
     },
     [muted]
@@ -87,8 +176,7 @@ export function useVoiceAssistant(onTranscript: (text: string) => void) {
     };
     const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
 
-    // Prefer Web Speech when online in Chrome/Edge; switch to local faster-whisper when offline
-    if (Ctor && navigator.onLine) {
+    if (Ctor) {
       try {
         const rec = new Ctor();
         rec.lang = voiceLang;
@@ -109,7 +197,7 @@ export function useVoiceAssistant(onTranscript: (text: string) => void) {
         setListening(true);
         return;
       } catch {
-        // Fall through to local Whisper
+        // Fall through to recorder
       }
     }
     void startLocalWhisper();
