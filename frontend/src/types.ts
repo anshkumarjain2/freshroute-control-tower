@@ -150,6 +150,9 @@ export interface BatchOutcomeItem {
   is_high_risk: boolean;
   is_safe: boolean;
   decision_reason: string;
+  loss_without_decision_inr?: number;
+  saved_inr?: number;
+  baseline_comparison_label?: string;
 }
 
 export interface PlanData {

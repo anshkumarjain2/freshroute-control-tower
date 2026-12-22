@@ -66,3 +66,23 @@ def pytest_approx_or_close(expected: float, tol: float = 0.2):
         def __eq__(self, other):
             return abs(float(other) - expected) <= tol
     return _Close()
+
+
+def test_feature3_rupees_saved_includes_with_and_without_and_allows_negatives():
+    with TestClient(app) as client:
+        client.post("/api/reset", json={"seed": 42, "weather_mode": "may_heatwave"})
+        pv = client.get("/api/plan").json()
+        outcomes = pv["current"]["outcomes"]
+        assert len(outcomes) == 18
+        for o in outcomes:
+            assert "loss_without_decision_inr" in o
+            assert "saved_inr" in o
+            assert abs((o["loss_without_decision_inr"] - o["loss_inr"]) - o["saved_inr"]) < 0.05
+            assert o["baseline_comparison_label"] != ""
+        # Confirm negative counterfactual results are preserved (not clamped to zero!)
+        assert any(o["saved_inr"] <= 0 for o in outcomes)
+        # Confirm FIFO comparison & delay demo still work
+        comp = client.get("/api/compare").json()
+        assert comp["strategies"]["fifo"]["total_loss_inr"] > 0
+        d = client.post("/api/events/delay-truck2", json={"delay_min": 65}).json()
+        assert d["proposed_plan"] is not None

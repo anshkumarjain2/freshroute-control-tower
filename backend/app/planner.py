@@ -154,6 +154,10 @@ class BatchOutcome:
     is_high_risk: bool
     is_safe: bool
     decision_reason: str
+    # Same-conditions counterfactual: positive = saved INR, negative = decision lost INR vs baseline
+    loss_without_decision_inr: float = 0.0
+    saved_inr: float = 0.0
+    baseline_comparison_label: str = ""
 
 
 @dataclass
@@ -654,6 +658,45 @@ def _simulate_vehicle_trip(
                 recovered_inr=round(recovered_inr, 2),
             )
         )
+        # Same-conditions counterfactual for per-decision Rupees Saved (explicitly shows negatives!)
+        mandi_loc = ctx.locations_by_code.get("mandi_choithram")
+        if dest.location_type != "main_market" and mandi_loc is not None:
+            # Counterfactual: send directly to Choithram Mandi on same truck & departure time
+            _p_cf, _a_cf, _l_cf, _lf_cf, _rec_cf, loss_without = _evaluate_batch_trip(
+                b, vehicle, mandi_loc, depart_min, ctx, use_actual=True, trip_index=trip_index
+            )
+            cf_label = f"vs Mandi on {vehicle.code}"
+        elif vehicle.vehicle_type == "refrigerated" and mandi_loc is not None:
+            # Counterfactual: same trip without refrigeration (open ambient cargo bay)
+            open_cf = VehicleData(
+                id=vehicle.id,
+                code=vehicle.code,
+                name="Open counterfactual",
+                vehicle_type="open",
+                capacity_kg=vehicle.capacity_kg,
+                target_temp_c=None,
+                avg_speed_kmh=vehicle.avg_speed_kmh,
+                home_location_id=vehicle.home_location_id,
+                current_lat=vehicle.current_lat,
+                current_lon=vehicle.current_lon,
+                status=vehicle.status,
+                delay_minutes=vehicle.delay_minutes,
+                temp_spike_delta_c=ctx.ambient_spike_delta_c,
+                available_at_min=vehicle.available_at_min,
+            )
+            _p_cf, _a_cf, _l_cf, _lf_cf, _rec_cf, loss_without = _evaluate_batch_trip(
+                b, open_cf, dest, depart_min, ctx, use_actual=True, trip_index=trip_index
+            )
+            cf_label = "vs open truck"
+        else:
+            # Counterfactual: delayed +60 min (later FIFO-style wave) on same vehicle & destination
+            _p_cf, _a_cf, _l_cf, _lf_cf, _rec_cf, loss_without = _evaluate_batch_trip(
+                b, vehicle, dest, depart_min + 60.0, ctx, use_actual=True, trip_index=trip_index
+            )
+            cf_label = "vs +60m later"
+
+        saved_inr = round(loss_without - loss_inr, 2)
+
         outcomes.append(
             BatchOutcome(
                 batch_id=b.id,
@@ -682,6 +725,9 @@ def _simulate_vehicle_trip(
                 is_high_risk=b.is_high_risk,
                 is_safe=is_safe,
                 decision_reason=full_reason,
+                loss_without_decision_inr=round(loss_without, 2),
+                saved_inr=saved_inr,
+                baseline_comparison_label=cf_label,
             )
         )
         seq += 1

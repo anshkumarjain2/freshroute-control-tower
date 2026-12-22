@@ -221,6 +221,61 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
         </div>
       </div>
 
+      {/* Per-Decision Rupees Saved (With vs Without — shows negative results honestly!) */}
+      <div className="rounded-xl border border-slate-700 bg-slate-900 p-4 shadow">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-white">
+            Rupees Saved per Decision (With vs Without, Same Conditions)
+          </h3>
+          <span className="text-[11px] text-slate-400">
+            Positive = saved ₹ · Negative (red) = decision lost ₹ vs counterfactual
+          </span>
+        </div>
+        <div className="max-h-[300px] overflow-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="sticky top-0 bg-slate-950 text-slate-400">
+              <tr>
+                <th className="px-2 py-2">Batch</th>
+                <th className="px-2 py-2">Crop</th>
+                <th className="px-2 py-2">Decision</th>
+                <th className="px-2 py-2 text-right">Loss With</th>
+                <th className="px-2 py-2 text-right">Loss Without</th>
+                <th className="px-2 py-2 text-right">₹ Saved</th>
+                <th className="px-2 py-2">Counterfactual</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800 text-slate-200">
+              {activePlan.outcomes.map((o) => {
+                const saved = o.saved_inr ?? 0;
+                const neg = saved < -0.5;
+                const pos = saved > 0.5;
+                return (
+                  <tr key={o.batch_code} className={neg ? 'bg-red-950/20' : 'hover:bg-slate-800/40'}>
+                    <td className="px-2 py-2 font-mono font-bold text-white">{o.batch_code}</td>
+                    <td className="px-2 py-2">{o.crop_name}</td>
+                    <td className="px-2 py-2">
+                      {o.vehicle_code} → {o.destination_name.replace(', Indore', '')}
+                    </td>
+                    <td className="tabular-nums px-2 py-2 text-right">{fmtINR(o.loss_inr)}</td>
+                    <td className="tabular-nums px-2 py-2 text-right text-slate-400">
+                      {fmtINR(o.loss_without_decision_inr ?? o.loss_inr)}
+                    </td>
+                    <td
+                      className={`tabular-nums px-2 py-2 text-right font-extrabold ${
+                        neg ? 'text-red-400' : pos ? 'text-emerald-400' : 'text-slate-400'
+                      }`}
+                    >
+                      {pos ? `+${fmtINR(saved)}` : neg ? `-${fmtINR(Math.abs(saved))}` : '₹0'}
+                    </td>
+                    <td className="px-2 py-2 text-slate-400">{o.baseline_comparison_label || '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* Stop-by-Stop Manifest */}
       <div className="rounded-xl border border-slate-700 bg-slate-900 p-4 shadow">
         <h3 className="mb-3 text-sm font-extrabold text-white">Stop Manifest & One-Sentence Explanations</h3>
