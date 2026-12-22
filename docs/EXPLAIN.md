@@ -1,64 +1,46 @@
-# FreshRoute — How the Model & Optimiser Work (Plain English)
+# FreshRoute — How the Model, Optimiser & Each AI Agent Work (Plain English)
 
-## 1. The Core Problem
-Fresh vegetables and fruits do not spoil by the clock alone — they spoil by **cumulative heat exposure**.
-A crate of spinach picked 4 hours ago in a 42°C May afternoon in Indore can spoil far faster than a crate of potatoes picked 26 hours ago. Traditional **FIFO (First-In, First-Out)** dispatches the oldest harvest first, which often puts hardy potatoes on a refrigerated van while high-value leafy greens wilt at the farm.
-
-## 2. Shelf-Life Physics Model (Q10 + Chilling Limit)
-FreshRoute tracks a single dimensionless number for every batch: `life_used` (from `0.0` fresh to `1.0` completely spoiled).
-
-Every **5 simulated minutes** (`step_hours = 5 / 60`), we compute the effective shelf life at the batch's actual temperature `T`:
+## 1. Shelf-Life Physics Model (Q10 + Chilling Limit)
+Fresh produce spoils by **cumulative heat exposure**, not clock age alone. Every **5 simulated minutes** (`step_hours = 5 / 60`):
 
 ```text
-L(T) = L_ref * Q10 ^ ((T_ref - T) / 10)
-life_used += step_hours / L(T)
-remaining_hours = (1 - life_used) * L(T_now)
+L(T) = L_ref * Q10 ^ ((T_ref - T) / 10)          [T >= chilling_limit_c]
+L_eff(T) = L(chilling_limit) / (1 + k * (limit - T))   [T < chilling_limit_c: decays FASTER]
+life_used += step_hours / L_eff(T)
+remaining_hours = (1 - life_used) * L_eff(T_now)
 ```
 
-- **`L_ref`** is the approximate shelf life (hours) at reference temperature **`T_ref = 20°C`**.
-- **`Q10`** is how much faster respiration and decay run when temperature rises by `10°C` (typically `1.8` to `2.5` for produce).
-- **Chilling injury (below `chilling_limit_c`)**: Some warm-season crops (like banana below `13°C`, tomato below `10°C`, potato below `7°C`) suffer cellular chilling damage in cold storage. Below the chilling limit, FreshRoute **does not** let shelf life stretch longer — instead it anchors `L` at `chilling_limit_c` and accelerates decay:
+Loss at delivery (`SAFE_REMAINING_LIFE_PCT = 0.30`, configurable in `.env`):
+- **≥30% life remaining** → **0% loss**
+- **0% life remaining** → **100% loss**
+- **Linear ramp** between 30% and 0%.
 
-```text
-L_eff(T) = L(chilling_limit) / (1 + k * (chilling_limit - T))
-```
+All crop parameters in `crops` are marked **`approximate`** with a `source` column (USDA Handbook 66, FAO, UC Davis, ICAR).
 
-All crop parameters in the `crops` table are marked **`approximate`** with a `source` column referencing USDA Handbook 66, FAO post-harvest guides, UC Davis Postharvest Center, and ICAR guidelines.
+## 2. Optimiser & Fair Comparison
+All strategies share the **same fleet** (2 refrigerated + 2 open, `4,200 kg` single-round capacity), cold store (`Rau Cold Store`, `3.5°C`, `2,200 kg`), secondary buyers (`Vijay Nagar Local Mart 72%`, `Pithampur Kitchens 64%`), forecast inputs, and seeded noisy **actual** travel times & temperatures.
 
-## 3. Spoilage Loss Curve at Delivery
-At arrival (configurable in `.env` via `SAFE_REMAINING_LIFE_PCT=0.30`):
-- **30% or more shelf life left** -> **0% loss** (safe wholesale delivery).
-- **0% shelf life left** -> **100% loss**.
-- **Between 0% and 30%** -> loss rises linearly from 0% to 100%.
+1. **FIFO**: Oldest harvest first, direct to Choithram Mandi.
+2. **FEFO**: Earliest predicted expiry first, direct to Choithram Mandi.
+3. **FreshRoute (Priority Only)**: Google OR-Tools pickup-and-delivery routing (5s cap, 2s cap for agent calls, greedy fallback) with repeat trips, soft shelf-life deadlines, and `kg × price` penalties.
+4. **FreshRoute (Full)**: Adds **rescue options** — cold store (only if running, capacity fits, above chilling limit, no ethylene conflict), secondary buyers, or later refrigerated trips — picking whichever recovers the most rupees.
 
-## 4. Fair Testing (Forecast vs Actual)
-To avoid rigging the comparison:
-- **All three strategies** (FIFO, FEFO, FreshRoute) share the exact same fleet (2 refrigerated vans, 2 open pickups, 4,200 kg total single-round capacity), cold store (Rau Cold Store, 2,200 kg, 3.5°C), secondary buyers, and farm batches.
-- **Planners only see forecast** travel times (`straight_line * 1.3 / speed`) and forecast ambient temperatures.
-- **Results are scored with noisy "actual"** travel times (seeded traffic congestion) and noisy "actual" temperatures — **identical across all strategies** for the same seed.
-- **On a delay or failure**, all strategies learn of the disruption at the **exact same moment**.
+**Strict Approval Gate**: On any delay, breakdown, temperature spike, or cold-room outage, FreshRoute immediately computes a **`proposed`** plan. Completed stops stay fixed; loaded produce stays on its truck. **Nothing overwrites the active plan until the dispatcher explicitly approves it.**
 
-## 5. Three Strategies Compared
-1. **FIFO**: Oldest harvest time first, sent directly to Choithram Mandi.
-2. **FEFO**: Earliest predicted expiry first, sent directly to Choithram Mandi.
-3. **FreshRoute (Priority Only)**: Uses **Google OR-Tools** pickup-and-delivery routing (5-second limit with a deterministic greedy fallback) with capacity limits, soft shelf-life deadlines, and penalties weighted by `kg × price`. Main market only — used to isolate how much savings come from **priority ordering & routing**.
-4. **FreshRoute (Full)**: Adds **rescue options** whenever a batch cannot reach Choithram Mandi in usable condition.
+## 3. CrewAI Flow & 5 Specialized Agents (Gemini 3.6 Flash)
+LLMs **never** calculate shelf life or routes themselves — every number comes from Python tools. Database text is wrapped in `<db_data>...</db_data>` and treated strictly as data, never as instructions.
 
-## 6. Rescue Options & Constraints
-Before wasting truck space on a batch destined to spoil at the main market, FreshRoute checks:
-1. **Rau Cold Store (3.5°C, 90% holding-adjusted value)** — allowed only if:
-   - the cold room is running,
-   - remaining cold-store capacity fits the batch,
-   - `cold_temp >= crop.chilling_limit_c` (so banana/tomato/potato are protected from chilling injury),
-   - no ethylene conflict exists with already-stored produce.
-2. **Secondary Buyers** — Vijay Nagar Local Mart (`72%` price) or Pithampur Kitchens (`64%` price) when faster delivery saves more rupees than a late Mandi drop.
-3. **Later Trip (Next Round)** — repeat trips allow fragile crops to wait briefly for a returning refrigerated van instead of baking in an open truck.
+- **Rule-Based Router (0 LLM calls)**: Matches English, Hindi (Devanagari), and Hinglish commands directly to tools (play/pause, delay Truck 2, risk list, compare FIFO, approve plan).
+- **5-Agent `Process.sequential` Crew** (runs in the background on disruptions with `kickoff_async`, `max_iter=3`, 60s timeout cap, and `Offline mode` fallback):
+  1. **Risk Analyst** (`GetRiskList` only): Ranks batches most at risk with remaining hours and ₹ at risk.
+  2. **Logistics Planner** (`GetPlanSummary`, `GetComparison`): Summarizes the OR-Tools proposal vs FIFO/FEFO; guarded by `validate_planner_numbers` (max 2 retries).
+  3. **Rescue Broker** (`GetPlanSummary`): Explains cold-store and secondary-buyer rescues and chilling/ethylene safety.
+  4. **Safety Auditor** (`AuditProposedPlan`): Runs authoritative Python checks on capacity, chilling limits, ethylene conflicts, and numeric honesty — **code has the final say**.
+  5. **Communicator** (no tools): Produces a 2-sentence summary plus Hindi & English driver and farmer messages and asks for approval.
 
-FreshRoute picks whichever feasible option **recovers the most rupees**.
+Every agent start, tool call, tool result, and guardrail result is persisted in `agent_runs` and `agent_steps` and displayed live in the **Agent Room**.
 
-## 7. Live Re-Planning
-When the dispatcher triggers **Delay Truck 2**, **Temperature Spike**, or **Cold Room Failure**:
-- Already-completed stops stay **fixed**.
-- Produce already loaded on a truck stays **locked** on that truck.
-- Remaining waiting batches are re-planned with updated risk, vehicle availability, and cold-room status.
-- Every single decision emits a **one-sentence explanation containing real numbers** (kg, ₹, hours left, temperature, or capacity used).
+## 4. Voice Assistant (Chrome & Edge + Offline Fallback)
+- **Push-to-talk** via mic button or holding **`Space`** (no wake word).
+- Uses **Web Speech API** (`en-IN` / `hi-IN` toggle) when online; automatically switches to local **`faster-whisper`** (`/api/voice/transcribe`) when offline.
+- Replies spoken with **`speechSynthesis`** (preferring local OS voices), with captions, mute toggle, and instant cancel when pressing talk.

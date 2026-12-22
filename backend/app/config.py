@@ -8,6 +8,10 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Enforce CrewAI privacy / zero-telemetry defaults BEFORE any crewai import
+os.environ.setdefault("CREWAI_TRACING_ENABLED", "false")
+os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -18,9 +22,26 @@ class Settings:
     safe_remaining_life_pct: float = float(os.getenv("SAFE_REMAINING_LIFE_PCT", "0.30"))
     road_tortuosity_factor: float = float(os.getenv("ROAD_TORTUOSITY_FACTOR", "1.3"))
     ortools_time_limit_seconds: int = int(os.getenv("ORTOOLS_TIME_LIMIT_SECONDS", "5"))
+    agent_ortools_time_limit_seconds: int = int(os.getenv("AGENT_ORTOOLS_TIME_LIMIT_SECONDS", "2"))
+
+    # LLM & CrewAI config (Gemini 3.6 Flash default; keys strictly on backend)
+    llm_model: str = os.getenv("FRESHROUTE_LLM_MODEL", "gemini/gemini-3.6-flash")
+    gemini_api_key: str = os.getenv("GEMINI_API_KEY", "") or os.getenv("GOOGLE_API_KEY", "")
+    agent_crew_timeout_seconds: int = int(os.getenv("AGENT_CREW_TIMEOUT_SECONDS", "60"))
+
+    # Local offline voice fallback (faster-whisper)
+    whisper_model_size: str = os.getenv("WHISPER_MODEL_SIZE", "base")
+    whisper_device: str = os.getenv("WHISPER_DEVICE", "cpu")
+    whisper_compute_type: str = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
+
+    # Server
     api_host: str = os.getenv("API_HOST", "127.0.0.1")
     api_port: int = int(os.getenv("API_PORT", "8000"))
     log_level: str = os.getenv("LOG_LEVEL", "INFO")
+
+    @property
+    def llm_configured(self) -> bool:
+        return bool(self.gemini_api_key.strip())
 
 
 settings = Settings()

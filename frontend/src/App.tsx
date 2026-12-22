@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import type {
+  AgentRunItem,
   AppState,
   BenchmarkResponse,
   CompareResponse,
@@ -21,6 +22,7 @@ import type {
 import { ControlTower } from './components/ControlTower';
 import { PlanView } from './components/PlanView';
 import { CompareView } from './components/CompareView';
+import { useVoiceAssistant } from './components/VoiceBar';
 
 type TabKey = 'tower' | 'plan' | 'compare';
 
@@ -31,26 +33,33 @@ export default function App() {
   const [compare, setCompare] = useState<CompareResponse | null>(null);
   const [crops, setCrops] = useState<CropParamItem[]>([]);
   const [benchmark, setBenchmark] = useState<BenchmarkResponse | null>(null);
+  const [runs, setRuns] = useState<AgentRunItem[]>([]);
 
   const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(10); // simulated minutes per real tick
+  const [speed, setSpeed] = useState(10);
   const [busy, setBusy] = useState(false);
+  const [agentSending, setAgentSending] = useState(false);
   const [benchmarkBusy, setBenchmarkBusy] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const warnedRef = useRef<Set<string>>(new Set());
 
   const refreshAll = useCallback(async () => {
     try {
-      const [s, p, c, cr, bm] = await Promise.all([
+      const [s, p, c, cr, bm, rns] = await Promise.all([
         api.getState(),
         api.getPlan(),
         api.getCompare(),
         api.getCrops(),
         api.getLatestBenchmark(),
+        api.getAgentRuns(10),
       ]);
       setState(s);
       setPlanView(p);
       setCompare(c);
       setCrops(cr);
+      setRuns(rns);
       if (bm) setBenchmark(bm);
       setError(null);
     } catch (e) {
@@ -61,6 +70,27 @@ export default function App() {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  // Poll Agent Room while a background CrewAI run is active
+  useEffect(() => {
+    const hasRunning = runs.some((r) => r.status === 'running');
+    if (!hasRunning) return;
+    const id = window.setInterval(async () => {
+      try {
+        const latest = await api.getAgentRuns(10);
+        setRuns(latest);
+        if (latest[0] && latest[0].status !== 'running') {
+          const [s, p, c] = await Promise.all([api.getState(), api.getPlan(), api.getCompare()]);
+          setState(s);
+          setPlanView(p);
+          setCompare(c);
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [runs]);
 
   // Live simulation loop
   useEffect(() => {
@@ -77,15 +107,76 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [playing, speed]);
 
+  const handleAgentCommand = useCallback(async (text: string, trigger: 'command' | 'voice' = 'command') => {
+    setAgentSending(true);
+    setError(null);
+    try {
+      const res = await api.sendAgentCommand(text, trigger);
+      setState(res.state);
+      if (res.needs_confirmation && res.pending_tool === 'reset_demo') {
+        setConfirmReset(true);
+      }
+      if (res.ui_control === 'control_playback') {
+        const act = res.ui_arguments?.action;
+        if (act === 'play') setPlaying(true);
+        if (act === 'pause') setPlaying(false);
+        if (act === 'speed' && typeof res.ui_arguments?.speed === 'number') {
+          setSpeed(res.ui_arguments.speed);
+        }
+      }
+      if (res.open_screen) {
+        setTab(res.open_screen);
+      }
+      const [p, c, rns] = await Promise.all([
+        api.getPlan(),
+        api.getCompare(),
+        api.getAgentRuns(10),
+      ]);
+      setPlanView(p);
+      setCompare(c);
+      setRuns(rns);
+      voiceRef.current?.(res.reply, res.language);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Agent command failed');
+    } finally {
+      setAgentSending(false);
+    }
+  }, []);
+
+  const voiceRef = useRef<((text: string, lang?: string) => void) | null>(null);
+  const voice = useVoiceAssistant((transcript) => {
+    void handleAgentCommand(transcript, 'voice');
+  });
+  voiceRef.current = voice.speak;
+
+  // Proactive one-time warning when a truck becomes delayed or a batch newly turns CRITICAL
+  useEffect(() => {
+    if (!state) return;
+    for (const v of state.vehicles) {
+      if (v.delay_minutes > 0 && !warnedRef.current.has(`delay:${v.code}`)) {
+        warnedRef.current.add(`delay:${v.code}`);
+        voice.speak(`${v.name} delayed by ${Math.round(v.delay_minutes)} minutes. A new plan is proposed — approve to apply.`);
+      }
+    }
+    const newlyRed = state.batches.find(
+      (b) => b.risk_color === 'red' && b.status === 'waiting' && !warnedRef.current.has(`red:${b.code}`)
+    );
+    if (newlyRed && state.sim_time_min > 0) {
+      warnedRef.current.add(`red:${newlyRed.code}`);
+      voice.speak(`Warning: ${newlyRed.code} ${newlyRed.crop_name} is critical with ${newlyRed.remaining_hours.toFixed(1)} hours left.`);
+    }
+  }, [state, voice]);
+
   const handleAction = async (fn: () => Promise<AppState>) => {
     setBusy(true);
     setError(null);
     try {
       const next = await fn();
       setState(next);
-      const [p, c] = await Promise.all([api.getPlan(), api.getCompare()]);
+      const [p, c, rns] = await Promise.all([api.getPlan(), api.getCompare(), api.getAgentRuns(10)]);
       setPlanView(p);
       setCompare(c);
+      setRuns(rns);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Action failed');
     } finally {
@@ -94,16 +185,20 @@ export default function App() {
   };
 
   const handleReset = async (weatherMode?: 'may_heatwave' | 'december') => {
+    setConfirmReset(false);
     setPlaying(false);
     setBusy(true);
     setError(null);
+    warnedRef.current.clear();
     try {
       const mode = weatherMode || state?.weather_mode || 'may_heatwave';
       const res = await api.reset(42, mode);
       setState(res.state);
-      const [p, c] = await Promise.all([api.getPlan(), api.getCompare()]);
+      const [p, c, rns] = await Promise.all([api.getPlan(), api.getCompare(), api.getAgentRuns(10)]);
       setPlanView(p);
       setCompare(c);
+      setRuns(rns);
+      voice.setCaption('Demo reset to Seed 42.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Reset failed');
     } finally {
@@ -126,10 +221,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* Top Projector Navigation Bar */}
       <header className="sticky top-0 z-[1000] border-b border-slate-800 bg-slate-950/95 backdrop-blur">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
-          {/* Brand */}
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 shadow-lg shadow-emerald-900/50">
               <Sprout className="h-6 w-6 text-white" />
@@ -139,12 +232,11 @@ export default function App() {
                 FreshRoute <span className="text-xs font-semibold text-emerald-400">INDORE</span>
               </h1>
               <p className="text-[11px] text-slate-400">
-                Shelf-Life Aware Produce Logistics &amp; Rescue
+                Shelf-Life Aware Logistics · CrewAI + OR-Tools
               </p>
             </div>
           </div>
 
-          {/* Primary Screen Tabs */}
           <nav className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1">
             {[
               { id: 'tower' as TabKey, label: 'Control Tower', icon: Activity },
@@ -166,7 +258,6 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Sim Clock, Weather, Playback & One-Button Reset */}
           <div className="flex flex-wrap items-center gap-2">
             {state && (
               <div className="tabular-nums rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-extrabold text-amber-300">
@@ -174,7 +265,6 @@ export default function App() {
               </div>
             )}
 
-            {/* Weather Mode Toggle */}
             <div className="flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-xs font-bold">
               <button
                 disabled={busy}
@@ -202,7 +292,6 @@ export default function App() {
               </button>
             </div>
 
-            {/* Play / Pause / Speed */}
             <button
               onClick={() => setPlaying((p) => !p)}
               className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-bold ${
@@ -223,10 +312,9 @@ export default function App() {
               <option value={35}>35m/s</option>
             </select>
 
-            {/* One-Button Reset */}
             <button
               disabled={busy}
-              onClick={() => handleReset()}
+              onClick={() => setConfirmReset(true)}
               className="flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-3 py-1.5 text-sm font-bold text-white hover:bg-slate-700 disabled:opacity-50"
             >
               <RotateCcw className="h-4 w-4" />
@@ -253,12 +341,31 @@ export default function App() {
           <ControlTower
             state={state}
             busy={busy}
-            onDelayTruck2={() => handleAction(() => api.delayTruck2(65))}
-            onTempSpike={() => handleAction(() => api.tempSpike(7))}
-            onColdRoomFail={() => handleAction(() => api.coldRoomFailure())}
+            runs={runs}
+            agentSending={agentSending}
+            caption={voice.caption}
+            listening={voice.listening}
+            voiceLang={voice.voiceLang}
+            muted={voice.muted}
+            onToggleLang={voice.toggleLang}
+            onToggleMute={voice.toggleMute}
+            onStartTalk={voice.startTalk}
+            onStopTalk={voice.stopTalk}
+            onStopSpeaking={voice.stopSpeaking}
+            onSendCommand={(text) => void handleAgentCommand(text, 'command')}
+            onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
+            onRejectPlan={() => void handleAction(() => api.rejectPlan(state.proposed_plan?.id))}
+            onDelayTruck2={() => void handleAgentCommand('Truck 2 delayed 65 minutes', 'command')}
+            onTempSpike={() => void handleAgentCommand('Temperature spike 7 degrees', 'command')}
+            onColdRoomFail={() => void handleAgentCommand('Cold room failure', 'command')}
           />
         ) : tab === 'plan' ? (
-          <PlanView planView={planView} crops={crops} />
+          <PlanView
+            planView={planView}
+            crops={crops}
+            onApprovePlan={() => void handleAction(() => api.approvePlan(planView?.proposed?.id))}
+            onRejectPlan={() => void handleAction(() => api.rejectPlan(planView?.proposed?.id))}
+          />
         ) : (
           <CompareView
             compare={compare}
@@ -268,6 +375,32 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Confirmation Dialog before Reset Demo */}
+      {confirmReset && (
+        <div className="fixed inset-0 z-[2000] flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
+            <h3 className="text-lg font-extrabold text-white">Confirm Demo Reset?</h3>
+            <p className="mt-2 text-sm text-slate-300">
+              This will restore Seed 42 (18 batches, 4 trucks, clock 06:00) and clear uncommitted events &amp; proposals.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                onClick={() => setConfirmReset(false)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => void handleReset()}
+                className="rounded-lg bg-red-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-red-500"
+              >
+                Confirm Reset
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

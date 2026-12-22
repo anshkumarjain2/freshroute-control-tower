@@ -45,6 +45,7 @@ def _persist_plan(
     pr: PlanResult,
     version: int,
     is_baseline: bool,
+    approval_status: str = "applied",
     parent_plan_id: int | None = None,
     priority_gain_inr: float = 0.0,
     rescue_gain_inr: float = 0.0,
@@ -64,6 +65,7 @@ def _persist_plan(
         strategy=pr.strategy,
         version=version,
         is_baseline=is_baseline,
+        approval_status=approval_status,
         parent_plan_id=parent_plan_id,
         scenario_seed=pr.seed,
         weather_mode=pr.weather_mode,
@@ -156,6 +158,7 @@ def _serialize_plan_row(plan: Plan | None, locs_by_id: dict[int, Location], vehs
         "strategy": plan.strategy,
         "version": plan.version,
         "is_baseline": plan.is_baseline,
+        "approval_status": plan.approval_status,
         "parent_plan_id": plan.parent_plan_id,
         "scenario_seed": plan.scenario_seed,
         "weather_mode": plan.weather_mode,
@@ -240,10 +243,18 @@ class SimulationManager:
         logger.info("Simulation reset complete: seed=%s weather=%s version=1", self.seed, self.weather_mode)
         return info
 
-    def _get_latest_plan(self, db: Session, strategy: str, baseline_only: bool = False) -> Plan | None:
+    def _get_latest_plan(
+        self,
+        db: Session,
+        strategy: str,
+        baseline_only: bool = False,
+        approval_status: str | None = "applied",
+    ) -> Plan | None:
         q = db.query(Plan).filter(Plan.strategy == strategy)
         if baseline_only:
             q = q.filter(Plan.is_baseline.is_(True))
+        if approval_status is not None:
+            q = q.filter(Plan.approval_status == approval_status)
         return q.order_by(Plan.version.desc(), Plan.id.desc()).first()
 
     def tick(self, db: Session, delta_minutes: float) -> dict:
@@ -389,21 +400,36 @@ class SimulationManager:
         db.commit()
         return self.get_state(db)
 
-    def replan_fair(self, db: Session, trigger_reason: str) -> dict:
+    def replan_fair(
+        self,
+        db: Session,
+        trigger_reason: str,
+        auto_apply: bool = False,
+        time_limit_seconds: int | None = None,
+    ) -> dict:
         """Re-plan ALL strategies fairly at current sim_time_min.
 
+        By default creates a PROPOSED plan (`approval_status='proposed'`) and does NOT
+        overwrite the currently applied plan until the user explicitly approves it.
         Completed stops remain fixed; loaded produce stays on its assigned truck.
         """
         self.ensure_initialized(db)
-        self.plan_version += 1
+        next_version = (
+            (db.query(Plan).order_by(Plan.version.desc()).first().version if db.query(Plan).count() else 0)
+            + 1
+        )
+        status_label = "applied" if auto_apply else "proposed"
 
-        prev_fr = self._get_latest_plan(db, "freshroute")
+        # Supersede any older pending proposal so only one proposal awaits approval at a time
+        if not auto_apply:
+            db.query(Plan).filter(Plan.approval_status == "proposed").update({"approval_status": "rejected"})
+            db.flush()
+
+        prev_fr = self._get_latest_plan(db, "freshroute", approval_status="applied")
         locs_by_id = {l.id: l for l in db.query(Location).all()}
-        locs_by_code = {l.code: l for l in locs_by_id.values()}
         vehs_by_id = {v.id: v for v in db.query(Vehicle).all()}
         batches_by_id = {b.id: b for b in db.query(Batch).all()}
 
-        # Gather fixed completed stops & outcomes from FreshRoute current execution
         fixed_stops: list[PlannedStop] = []
         fixed_outcomes: list[BatchOutcome] = []
         completed_batch_ids: set[int] = set()
@@ -441,11 +467,9 @@ class SimulationManager:
                         )
                     )
                     if st.batch_id and st.action.startswith("dropoff") and st.batch_id in prev_out_map:
-                        o_dict = prev_out_map[st.batch_id]
-                        fixed_outcomes.append(BatchOutcome(**o_dict))
+                        fixed_outcomes.append(BatchOutcome(**prev_out_map[st.batch_id]))
                         completed_batch_ids.add(st.batch_id)
 
-        # Build context reflecting live clock, shocks, completed stops, and locked loaded batches
         base_ctx = build_context_from_db(
             db,
             seed=self.seed,
@@ -453,10 +477,9 @@ class SimulationManager:
             sim_time_min=self.sim_time_min,
             cold_room_failed=self.cold_room_failed,
             ambient_spike_delta_c=self.ambient_spike_delta_c,
-            truck2_delay_min=0.0,  # already stored on Vehicle.delay_minutes
+            truck2_delay_min=0.0,
         )
 
-        # Keep only non-completed batches for re-planning; lock loaded ones to their truck
         remaining_batches: list[BatchData] = []
         for b in base_ctx.batches:
             if b.id in completed_batch_ids:
@@ -493,31 +516,53 @@ class SimulationManager:
             safe_remaining_life_pct=settings.safe_remaining_life_pct,
         )
 
-        comp = compare_all_strategies(replan_ctx, use_ortools=True)
+        # Temporarily tighten OR-Tools cap when invoked by CrewAI agents (2 s limit)
+        old_limit = settings.ortools_time_limit_seconds
+        if time_limit_seconds is not None:
+            object.__setattr__(settings, "ortools_time_limit_seconds", max(1, time_limit_seconds))
+        try:
+            comp = compare_all_strategies(replan_ctx, use_ortools=True)
+        finally:
+            if time_limit_seconds is not None:
+                object.__setattr__(settings, "ortools_time_limit_seconds", old_limit)
+
         attr = comp["attribution"]
         for strat in ("fifo", "fefo", "freshroute_priority", "freshroute"):
-            parent = self._get_latest_plan(db, strat)
+            parent = self._get_latest_plan(db, strat, approval_status="applied")
             _persist_plan(
                 db=db,
                 pr=comp[strat],
-                version=self.plan_version,
+                version=next_version,
                 is_baseline=False,
+                approval_status=status_label,
                 parent_plan_id=parent.id if parent else None,
                 priority_gain_inr=attr["priority_gain_inr"] if strat == "freshroute" else 0.0,
                 rescue_gain_inr=attr["rescue_gain_inr"] if strat == "freshroute" else 0.0,
             )
 
+        if auto_apply:
+            self.plan_version = next_version
+            fr = comp["freshroute"]
+            for o in fr.outcomes:
+                b = batches_by_id.get(o.batch_id)
+                if b and b.status == "waiting":
+                    b.assigned_destination_id = o.destination_id
+                    b.assigned_vehicle_id = o.vehicle_id
+
         fr_new = comp["freshroute"]
         db.add(
             Event(
                 sim_time_min=round(self.sim_time_min, 1),
-                event_type="replan",
-                title=f"Re-planned v{self.plan_version}: {trigger_reason}",
+                event_type="replan" if auto_apply else "proposal",
+                title=(
+                    f"{'Applied' if auto_apply else 'Proposed'} plan v{next_version}: {trigger_reason}"
+                ),
                 description=(
                     f"All 3 strategies updated simultaneously at t={self.sim_time_min:.0f} min. "
                     f"Kept {len(fixed_stops)} completed stops fixed. "
                     f"FreshRoute loss: ₹{fr_new.total_loss_inr:,.0f} vs FIFO ₹{comp['fifo'].total_loss_inr:,.0f} "
                     f"(saves ₹{attr['total_gain_vs_fifo_inr']:,.0f})."
+                    + ("" if auto_apply else " Awaiting dispatcher approval before applying.")
                 ),
                 severity="info",
             )
@@ -525,29 +570,120 @@ class SimulationManager:
         db.commit()
         return self.get_state(db)
 
-    def trigger_delay_truck2(self, db: Session, delay_min: float = 65.0) -> dict:
+    def approve_proposed_plan(self, db: Session, plan_id: int | None = None) -> dict:
+        """Promote the latest proposed plan (and its fair FIFO/FEFO companions) to applied."""
         self.ensure_initialized(db)
-        trk2 = db.query(Vehicle).filter(Vehicle.code == "TRK-2").first()
-        if not trk2:
-            raise ValueError("TRK-2 not found")
-        trk2.delay_minutes += delay_min
-        trk2.status = "delayed"
-        self.truck2_delay_min = trk2.delay_minutes
+        if plan_id is not None:
+            target = db.query(Plan).filter(Plan.id == plan_id, Plan.approval_status == "proposed").first()
+        else:
+            target = self._get_latest_plan(db, "freshroute", approval_status="proposed")
+        if not target:
+            raise ValueError("No proposed plan awaiting approval.")
+
+        ver = target.version
+        # Promote all 4 strategy plans sharing this proposal version together (fair testing!)
+        db.query(Plan).filter(Plan.version == ver, Plan.approval_status == "proposed").update(
+            {"approval_status": "applied"}
+        )
+        self.plan_version = ver
+
+        # Update waiting batch assignments from newly applied FreshRoute plan
+        summary = json.loads(target.summary_json or "{}")
+        batches_by_id = {b.id: b for b in db.query(Batch).all()}
+        for o in summary.get("outcomes", []):
+            b = batches_by_id.get(o["batch_id"])
+            if b and b.status == "waiting":
+                b.assigned_destination_id = o["destination_id"]
+                b.assigned_vehicle_id = o["vehicle_id"]
+
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="plan_approved",
+                title=f"Plan v{ver} approved & applied",
+                description=(
+                    f"Dispatcher approved FreshRoute v{ver} "
+                    f"(expected loss ₹{target.total_loss_inr:,.0f}, {target.safe_delivery_pct:.1f}% safe)."
+                ),
+                severity="info",
+            )
+        )
+        db.commit()
+        return self.get_state(db)
+
+    def reject_proposed_plan(self, db: Session, plan_id: int | None = None) -> dict:
+        self.ensure_initialized(db)
+        if plan_id is not None:
+            q = db.query(Plan).filter(Plan.id == plan_id, Plan.approval_status == "proposed")
+        else:
+            q = db.query(Plan).filter(Plan.approval_status == "proposed")
+        count = q.update({"approval_status": "rejected"})
+        if count == 0:
+            raise ValueError("No proposed plan awaiting rejection.")
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="plan_rejected",
+                title="Proposed plan rejected",
+                description="Dispatcher rejected the proposed re-plan; keeping previous active schedule.",
+                severity="warning",
+            )
+        )
+        db.commit()
+        return self.get_state(db)
+
+    def delay_vehicle(self, db: Session, vehicle_code: str = "TRK-2", delay_min: float = 65.0) -> dict:
+        self.ensure_initialized(db)
+        veh = db.query(Vehicle).filter(Vehicle.code == vehicle_code).first()
+        if not veh:
+            raise ValueError(f"Vehicle {vehicle_code} not found")
+        veh.delay_minutes += delay_min
+        veh.status = "delayed"
+        if veh.code == "TRK-2":
+            self.truck2_delay_min = veh.delay_minutes
         db.add(
             Event(
                 sim_time_min=round(self.sim_time_min, 1),
                 event_type="delay",
-                title=f"Truck 2 delayed +{delay_min:.0f} min",
+                title=f"{veh.name} delayed +{delay_min:.0f} min",
                 description=(
-                    f"Refrigerated van TRK-2 reported breakdown/traffic delay on Indore Ring Road "
-                    f"(total delay {trk2.delay_minutes:.0f} min). All strategies alerted simultaneously."
+                    f"{veh.code} reported delay on corridor (total delay {veh.delay_minutes:.0f} min). "
+                    f"All strategies alerted simultaneously; new plan proposed for approval."
                 ),
-                target_vehicle_id=trk2.id,
+                target_vehicle_id=veh.id,
                 severity="critical",
             )
         )
         db.commit()
-        return self.replan_fair(db, f"Truck 2 delayed +{delay_min:.0f} min")
+        return self.replan_fair(db, f"{veh.name} delayed +{delay_min:.0f} min", auto_apply=False)
+
+    def breakdown_vehicle(self, db: Session, vehicle_code: str = "TRK-2") -> dict:
+        self.ensure_initialized(db)
+        veh = db.query(Vehicle).filter(Vehicle.code == vehicle_code).first()
+        if not veh:
+            raise ValueError(f"Vehicle {vehicle_code} not found")
+        veh.status = "breakdown"
+        veh.delay_minutes += 240.0
+        if veh.code == "TRK-2":
+            self.truck2_delay_min = veh.delay_minutes
+        db.add(
+            Event(
+                sim_time_min=round(self.sim_time_min, 1),
+                event_type="breakdown",
+                title=f"{veh.name} breakdown!",
+                description=(
+                    f"{veh.code} is immobilized. FreshRoute proposes reallocating remaining batches "
+                    f"to active vehicles for approval."
+                ),
+                target_vehicle_id=veh.id,
+                severity="critical",
+            )
+        )
+        db.commit()
+        return self.replan_fair(db, f"{veh.name} breakdown", auto_apply=False)
+
+    def trigger_delay_truck2(self, db: Session, delay_min: float = 65.0) -> dict:
+        return self.delay_vehicle(db, vehicle_code="TRK-2", delay_min=delay_min)
 
     def trigger_temp_spike(self, db: Session, delta_c: float = 7.0) -> dict:
         self.ensure_initialized(db)
@@ -560,13 +696,13 @@ class SimulationManager:
                 title=f"Temperature spike +{delta_c:.0f}°C",
                 description=(
                     f"Heatwave surge pushed ambient temperature to {amb_now:.1f}°C "
-                    f"(+{self.ambient_spike_delta_c:.0f}°C above forecast). Q10 decay accelerated."
+                    f"(+{self.ambient_spike_delta_c:.0f}°C above forecast). Q10 decay accelerated; new plan proposed."
                 ),
                 severity="warning",
             )
         )
         db.commit()
-        return self.replan_fair(db, f"Ambient temperature spike +{delta_c:.0f}°C")
+        return self.replan_fair(db, f"Ambient temperature spike +{delta_c:.0f}°C", auto_apply=False)
 
     def trigger_cold_room_failure(self, db: Session) -> dict:
         self.ensure_initialized(db)
@@ -580,14 +716,14 @@ class SimulationManager:
                 title="Rau Cold Store failure!",
                 description=(
                     f"Compressor outage at Rau Cold Store — chamber rising toward {amb_now - 4.0:.1f}°C. "
-                    f"FreshRoute blocks new cold-store diversions and re-routes to fastest buyers."
+                    f"New plan proposed blocking cold-store diversions."
                 ),
                 target_location_id=cold.id if cold else None,
                 severity="critical",
             )
         )
         db.commit()
-        return self.replan_fair(db, "Rau Cold Store failure")
+        return self.replan_fair(db, "Rau Cold Store failure", auto_apply=False)
 
     def get_state(self, db: Session) -> dict:
         self.ensure_initialized(db)
@@ -643,12 +779,14 @@ class SimulationManager:
             )
         batch_cards.sort(key=lambda x: (-x["urgency_score"], x["remaining_hours"]))
 
-        active_fr = self._get_latest_plan(db, "freshroute")
-        active_fifo = self._get_latest_plan(db, "fifo")
-        active_fefo = self._get_latest_plan(db, "fefo")
-        active_fr_p = self._get_latest_plan(db, "freshroute_priority")
+        active_fr = self._get_latest_plan(db, "freshroute", approval_status="applied")
+        proposed_fr = self._get_latest_plan(db, "freshroute", approval_status="proposed")
+        active_fifo = self._get_latest_plan(db, "fifo", approval_status="applied")
+        active_fefo = self._get_latest_plan(db, "fefo", approval_status="applied")
+        active_fr_p = self._get_latest_plan(db, "freshroute_priority", approval_status="applied")
 
         fr_ser = _serialize_plan_row(active_fr, locs_by_id, vehs_by_id, batches_by_id)
+        prop_ser = _serialize_plan_row(proposed_fr, locs_by_id, vehs_by_id, batches_by_id)
         events = [
             {
                 "id": e.id,
@@ -723,6 +861,9 @@ class SimulationManager:
             "events": events,
             "temperature_readings": temps,
             "active_plan": fr_ser,
+            "proposed_plan": prop_ser,
+            "llm_configured": settings.llm_configured,
+            "llm_model": settings.llm_model,
             "kpi_summary": {
                 "fifo_loss_inr": active_fifo.total_loss_inr if active_fifo else 0.0,
                 "fefo_loss_inr": active_fefo.total_loss_inr if active_fefo else 0.0,
@@ -740,12 +881,15 @@ class SimulationManager:
         locs_by_id = {l.id: l for l in db.query(Location).all()}
         vehs_by_id = {v.id: v for v in db.query(Vehicle).all()}
         batches_by_id = {b.id: b for b in db.query(Batch).all()}
-        baseline = self._get_latest_plan(db, "freshroute", baseline_only=True)
-        current = self._get_latest_plan(db, "freshroute", baseline_only=False)
+        baseline = self._get_latest_plan(db, "freshroute", baseline_only=True, approval_status="applied")
+        current = self._get_latest_plan(db, "freshroute", baseline_only=False, approval_status="applied")
+        proposed = self._get_latest_plan(db, "freshroute", baseline_only=False, approval_status="proposed")
         return {
             "baseline": _serialize_plan_row(baseline, locs_by_id, vehs_by_id, batches_by_id),
             "current": _serialize_plan_row(current, locs_by_id, vehs_by_id, batches_by_id),
+            "proposed": _serialize_plan_row(proposed, locs_by_id, vehs_by_id, batches_by_id),
             "has_replanned": (current.id != baseline.id) if (current and baseline) else False,
+            "has_proposal": proposed is not None,
         }
 
     def get_compare_view(self, db: Session) -> dict:

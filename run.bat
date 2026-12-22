@@ -1,8 +1,8 @@
 @echo off
 setlocal
-echo ================================================
-echo   Starting FreshRoute (Single-Port Offline Demo)
-echo ================================================
+echo =========================================================
+echo   Starting FreshRoute (Single-Port Demo + CrewAI Agents)
+echo =========================================================
 
 cd /d "%~dp0"
 
@@ -19,8 +19,11 @@ if not exist "frontend\dist\index.html" (
   popd
 )
 
+set CREWAI_TRACING_ENABLED=false
+set CREWAI_DISABLE_TELEMETRY=true
+
 echo Starting FreshRoute API + UI on http://127.0.0.1:8000 ...
-echo Open http://127.0.0.1:8000 in your browser (API docs at /docs)
+echo API Docs: http://127.0.0.1:8000/docs
 start "" http://127.0.0.1:8000
 
 cd backend

@@ -1,7 +1,8 @@
 """FreshRoute FastAPI application.
 
 REST API documented automatically at /docs.
-Also serves the built Vite frontend from frontend/dist when present (single-port offline demo).
+Integrates Q10 + OR-Tools engine, strict plan approval gate, CrewAI Flow orchestrator,
+Agent Room event stream, and local faster-whisper speech transcription fallback.
 """
 from __future__ import annotations
 
@@ -9,26 +10,40 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
+from app.agents.flow import orchestrator, serialize_agent_run
+from app.agents.tools import (
+    tool_upsert_batch,
+    tool_upsert_farm,
+    tool_upsert_vehicle,
+)
 from app.benchmark import run_benchmark, serialize_benchmark
-from app.config import configure_logging
+from app.config import configure_logging, settings
 from app.database import SessionLocal, get_db, init_db
-from app.models import Batch, BenchmarkRun, Crop, Event, Location, Vehicle
+from app.models import AgentRun, Batch, BenchmarkRun, Crop, Event, Location, Vehicle
 from app.schemas import (
+    AgentCommandRequest,
     BenchmarkRequest,
+    BreakdownVehicleRequest,
     DelayTruck2Request,
+    DelayVehicleRequest,
+    PlanApprovalRequest,
     ResetRequest,
     TempSpikeRequest,
     TickRequest,
+    UpsertBatchRequest,
+    UpsertFarmRequest,
+    UpsertVehicleRequest,
 )
-from app.shelf_life import remaining_hours, remaining_pct
 from app.seed import _crop_to_params
+from app.shelf_life import remaining_hours, remaining_pct
 from app.simulation import sim_manager
+from app.voice import transcribe_audio_bytes
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -40,7 +55,11 @@ async def lifespan(_app: FastAPI):
     db = SessionLocal()
     try:
         sim_manager.ensure_initialized(db)
-        logger.info("FreshRoute API ready (SQLite/PostgreSQL initialized).")
+        logger.info(
+            "FreshRoute API ready | LLM=%s configured=%s",
+            settings.llm_model,
+            settings.llm_configured,
+        )
     finally:
         db.close()
     yield
@@ -48,10 +67,11 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="FreshRoute API",
-    version="1.0.0",
+    version="2.0.0",
     description=(
-        "Perishable produce shelf-life prediction, OR-Tools delivery & rescue optimization, "
-        "live simulation, and fair FIFO/FEFO/FreshRoute benchmarking."
+        "Perishable produce shelf-life prediction, OR-Tools optimization with rescue options, "
+        "CrewAI Flow multi-agent orchestration (Gemini 3.6 Flash), approval-gated re-planning, "
+        "and bilingual voice/text command routing."
     ),
     lifespan=lifespan,
 )
@@ -67,7 +87,13 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "service": "freshroute", "version": "1.0.0"}
+    return {
+        "status": "ok",
+        "service": "freshroute",
+        "version": "2.0.0",
+        "llm_model": settings.llm_model,
+        "llm_configured": settings.llm_configured,
+    }
 
 
 @app.get("/api/state")
@@ -90,10 +116,28 @@ def sim_tick(req: TickRequest, db: Session = Depends(get_db)):
     return sim_manager.tick(db, delta_minutes=req.minutes)
 
 
+# ----------------------- DISRUPTION & APPROVAL GATE -----------------------
+
 @app.post("/api/events/delay-truck2")
 def delay_truck2(req: DelayTruck2Request = DelayTruck2Request(), db: Session = Depends(get_db)):
     try:
         return sim_manager.trigger_delay_truck2(db, delay_min=req.delay_min)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/events/delay-vehicle")
+def delay_vehicle(req: DelayVehicleRequest, db: Session = Depends(get_db)):
+    try:
+        return sim_manager.delay_vehicle(db, vehicle_code=req.vehicle_code, delay_min=req.delay_min)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/events/breakdown-vehicle")
+def breakdown_vehicle(req: BreakdownVehicleRequest, db: Session = Depends(get_db)):
+    try:
+        return sim_manager.breakdown_vehicle(db, vehicle_code=req.vehicle_code)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -110,8 +154,52 @@ def cold_room_failure(db: Session = Depends(get_db)):
 
 @app.post("/api/events/replan")
 def manual_replan(db: Session = Depends(get_db)):
-    return sim_manager.replan_fair(db, "Manual dispatcher re-plan")
+    return sim_manager.replan_fair(db, "Manual dispatcher re-plan", auto_apply=False)
 
+
+@app.post("/api/plan/approve")
+def approve_plan(req: PlanApprovalRequest = PlanApprovalRequest(), db: Session = Depends(get_db)):
+    try:
+        return sim_manager.approve_proposed_plan(db, plan_id=req.plan_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/plan/reject")
+def reject_plan(req: PlanApprovalRequest = PlanApprovalRequest(), db: Session = Depends(get_db)):
+    try:
+        return sim_manager.reject_proposed_plan(db, plan_id=req.plan_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ----------------------- DATA CRUD (ACT TOOLS) -----------------------
+
+@app.post("/api/batches")
+def upsert_batch(req: UpsertBatchRequest, db: Session = Depends(get_db)):
+    res = tool_upsert_batch(db, req.code, req.crop_code, req.origin_code, req.weight_kg, req.harvest_age_hours)
+    if "error" in res:
+        raise HTTPException(status_code=400, detail=res["error"])
+    return res
+
+
+@app.post("/api/vehicles")
+def upsert_vehicle(req: UpsertVehicleRequest, db: Session = Depends(get_db)):
+    res = tool_upsert_vehicle(db, req.code, req.name, req.vehicle_type, req.capacity_kg, req.avg_speed_kmh)
+    if "error" in res:
+        raise HTTPException(status_code=400, detail=res["error"])
+    return res
+
+
+@app.post("/api/farms")
+def upsert_farm(req: UpsertFarmRequest, db: Session = Depends(get_db)):
+    res = tool_upsert_farm(db, req.code, req.name, req.lat, req.lon)
+    if "error" in res:
+        raise HTTPException(status_code=400, detail=res["error"])
+    return res
+
+
+# ----------------------- PLAN, COMPARE, CROPS, BENCHMARK -----------------------
 
 @app.get("/api/plan")
 def get_plan(db: Session = Depends(get_db)):
@@ -182,9 +270,58 @@ def get_latest_benchmark(db: Session = Depends(get_db)):
     return serialize_benchmark(run)
 
 
+# ----------------------- AI AGENTS & AGENT ROOM -----------------------
+
+@app.post("/api/agent/command")
+def agent_command(req: AgentCommandRequest, db: Session = Depends(get_db)):
+    res = orchestrator.handle_command(
+        db=db,
+        text=req.text,
+        trigger_type=req.trigger_type,
+        stub_llm=req.stub_llm,
+        run_async=req.run_async,
+    )
+    res["state"] = sim_manager.get_state(db)
+    return res
+
+
+@app.get("/api/agent/runs")
+def list_agent_runs(limit: int = 12, db: Session = Depends(get_db)):
+    runs = db.query(AgentRun).order_by(AgentRun.id.desc()).limit(max(1, min(50, limit))).all()
+    return [serialize_agent_run(r) for r in runs]
+
+
+@app.get("/api/agent/runs/{run_id}")
+def get_agent_run(run_id: int, db: Session = Depends(get_db)):
+    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail=f"Agent run {run_id} not found")
+    return serialize_agent_run(run)
+
+
+# ----------------------- LOCAL OFFLINE VOICE (FASTER-WHISPER) -----------------------
+
+@app.post("/api/voice/transcribe")
+async def voice_transcribe(
+    audio: UploadFile = File(...),
+    language: str = Form(default="en-IN"),
+):
+    try:
+        data = await audio.read()
+        suffix = Path(audio.filename or "clip.webm").suffix or ".webm"
+        return transcribe_audio_bytes(data, suffix=suffix, language=language)
+    except Exception as exc:
+        logger.warning("Local Whisper transcription failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Offline voice transcription unavailable ({exc}). Run setup.bat to pre-download faster-whisper model, or use Chrome/Edge Web Speech.",
+        ) from exc
+
+
+# ----------------------- FARMER SMS PREVIEW -----------------------
+
 @app.get("/api/sms-preview/{batch_code}")
 def farmer_sms_preview(batch_code: str, db: Session = Depends(get_db)):
-    """Bonus feature: bilingual Hindi & English SMS preview for farmers."""
     batch = db.query(Batch).filter(Batch.code == batch_code).first()
     if not batch:
         raise HTTPException(status_code=404, detail=f"Batch {batch_code} not found")

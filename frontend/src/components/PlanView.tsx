@@ -6,6 +6,8 @@ import type { CropParamItem, PlanData, PlanViewResponse } from '../types';
 interface PlanViewProps {
   planView: PlanViewResponse | null;
   crops: CropParamItem[];
+  onApprovePlan?: () => void;
+  onRejectPlan?: () => void;
 }
 
 const VEH_ORDER = ['TRK-1', 'TRK-2', 'TRK-3', 'TRK-4'];
@@ -77,14 +79,14 @@ function TimelineBlock({ plan, title }: { plan: PlanData; title: string }) {
   );
 }
 
-export const PlanView: React.FC<PlanViewProps> = ({ planView, crops }) => {
+export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePlan, onRejectPlan }) => {
   const [showBaseline, setShowBaseline] = useState(false);
 
   if (!planView?.current) {
     return <div className="py-12 text-center text-slate-400">Loading plan schedule...</div>;
   }
 
-  const activePlan = showBaseline && planView.baseline ? planView.baseline : planView.current;
+  const activePlan = showBaseline && planView.baseline ? planView.baseline : (planView.proposed || planView.current);
   const loadData = activePlan.vehicle_trip_loads.map((t) => ({
     label: `${t.vehicle_code} T${t.trip_index + 1}`,
     load: t.load_kg,
@@ -122,10 +124,32 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops }) => {
         )}
       </div>
 
-      {/* Timelines: show both when replanned */}
+      {/* Timelines: show proposed if pending approval, active, and baseline */}
+      {planView.proposed && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/60 bg-amber-950/35 px-4 py-2.5 text-xs">
+            <span className="font-bold text-amber-200">
+              Proposed Plan v{planView.proposed.version} is awaiting your approval (Active: v{planView.current.version}).
+            </span>
+            <div className="flex gap-2">
+              {onApprovePlan && (
+                <button onClick={onApprovePlan} className="rounded-md bg-emerald-600 px-3 py-1 font-extrabold text-white hover:bg-emerald-500">
+                  Approve &amp; Apply
+                </button>
+              )}
+              {onRejectPlan && (
+                <button onClick={onRejectPlan} className="rounded-md border border-red-500/60 px-3 py-1 font-bold text-red-200 hover:bg-red-600/30">
+                  Reject
+                </button>
+              )}
+            </div>
+          </div>
+          <TimelineBlock plan={planView.proposed} title={`Proposed Schedule — Awaiting Approval (v${planView.proposed.version})`} />
+        </div>
+      )}
       <TimelineBlock
         plan={planView.current}
-        title={planView.has_replanned ? `Active Schedule — After Re-plan (v${planView.current.version})` : 'Vehicle Trip Schedule (v1)'}
+        title={planView.has_replanned ? `Active Schedule — Applied (v${planView.current.version})` : 'Vehicle Trip Schedule (v1)'}
       />
       {planView.has_replanned && planView.baseline && (
         <TimelineBlock plan={planView.baseline} title={`Baseline Schedule — Before Disruption (v${planView.baseline.version})`} />

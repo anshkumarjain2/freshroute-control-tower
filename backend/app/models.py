@@ -155,6 +155,9 @@ class Plan(Base):
     strategy: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     is_baseline: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    approval_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="applied"
+    )  # applied | proposed | rejected
     parent_plan_id: Mapped[int | None] = mapped_column(ForeignKey("plans.id"), nullable=True)
     scenario_seed: Mapped[int] = mapped_column(Integer, nullable=False, default=42)
     weather_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="may_heatwave")
@@ -227,3 +230,56 @@ class BenchmarkRun(Base):
     freshroute_avg_safe_pct: Mapped[float] = mapped_column(Float, nullable=False)
     results_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class AgentRun(Base):
+    __tablename__ = "agent_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trigger_type: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )  # command | voice | disruption | system
+    user_input: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    language: Mapped[str] = mapped_column(String(16), nullable=False, default="en")
+    route_taken: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="rule_direct"
+    )  # rule_direct | llm_classify | single_agent | sequential_crew | offline_fallback
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="running"
+    )  # running | completed | failed | timeout | offline
+    model_used: Mapped[str] = mapped_column(String(64), nullable=False, default="none")
+    summary_en: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    summary_hi: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    reply_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    proposed_plan_id: Mapped[int | None] = mapped_column(ForeignKey("plans.id"), nullable=True)
+    driver_msg_en: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    driver_msg_hi: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    farmer_msg_en: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    farmer_msg_hi: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    output_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    duration_ms: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    steps: Mapped[list["AgentStep"]] = relationship(
+        back_populates="agent_run", cascade="all, delete-orphan", order_by="AgentStep.step_seq"
+    )
+
+
+class AgentStep(Base):
+    __tablename__ = "agent_steps"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agent_run_id: Mapped[int] = mapped_column(ForeignKey("agent_runs.id"), nullable=False, index=True)
+    step_seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    agent_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    event_type: Mapped[str] = mapped_column(
+        String(32), nullable=False
+    )  # agent_started | tool_call | tool_result | guardrail | task_completed | error
+    tool_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    input_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    output_summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    guardrail_passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+    agent_run: Mapped["AgentRun"] = relationship(back_populates="steps")

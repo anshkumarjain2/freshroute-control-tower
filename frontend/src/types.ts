@@ -149,6 +149,7 @@ export interface PlanData {
   strategy: string;
   version: number;
   is_baseline: boolean;
+  approval_status?: 'applied' | 'proposed' | 'rejected';
   scenario_seed: number;
   weather_mode: string;
   sim_time_min: number;
@@ -192,6 +193,9 @@ export interface AppState {
   events: EventItem[];
   temperature_readings: TempReading[];
   active_plan: PlanData | null;
+  proposed_plan: PlanData | null;
+  llm_configured?: boolean;
+  llm_model?: string;
   kpi_summary: {
     fifo_loss_inr: number;
     fefo_loss_inr: number;
@@ -207,7 +211,61 @@ export interface AppState {
 export interface PlanViewResponse {
   baseline: PlanData | null;
   current: PlanData | null;
+  proposed: PlanData | null;
   has_replanned: boolean;
+  has_proposal: boolean;
+}
+
+export interface AgentStepItem {
+  id: number;
+  step_seq: number;
+  agent_name: string;
+  event_type: string;
+  tool_name: string | null;
+  input_summary: string;
+  output_summary: string;
+  guardrail_passed: boolean | null;
+}
+
+export interface AgentRunItem {
+  id: number;
+  trigger_type: string;
+  user_input: string;
+  language: string;
+  route_taken: string;
+  status: string;
+  model_used: string;
+  summary_en: string;
+  summary_hi: string;
+  reply_text: string;
+  proposed_plan_id: number | null;
+  driver_msg_en: string;
+  driver_msg_hi: string;
+  farmer_msg_en: string;
+  farmer_msg_hi: string;
+  duration_ms: number;
+  error_message: string | null;
+  steps: AgentStepItem[];
+  created_at: string | null;
+}
+
+export interface AgentCommandResponse {
+  agent_run_id: number;
+  route_taken: string;
+  language: string;
+  reply: string;
+  reply_en?: string;
+  reply_hi?: string;
+  needs_confirmation: boolean;
+  pending_tool?: string;
+  tool_name: string | null;
+  ui_control?: string | null;
+  ui_arguments?: Record<string, unknown> | null;
+  open_screen?: 'tower' | 'plan' | 'compare' | null;
+  proposed_plan_id?: number | null;
+  is_disruption?: boolean;
+  agent_run: AgentRunItem;
+  state: AppState;
 }
 
 export interface CompareResponse {

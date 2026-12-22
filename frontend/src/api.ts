@@ -1,4 +1,6 @@
 import type {
+  AgentCommandResponse,
+  AgentRunItem,
   AppState,
   BenchmarkResponse,
   CompareResponse,
@@ -45,6 +47,30 @@ export const api = {
     apiFetch<AppState>('/api/events/cold-room-failure', {
       method: 'POST',
     }),
+  approvePlan: (plan_id?: number) =>
+    apiFetch<AppState>('/api/plan/approve', {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: plan_id ?? null }),
+    }),
+  rejectPlan: (plan_id?: number) =>
+    apiFetch<AppState>('/api/plan/reject', {
+      method: 'POST',
+      body: JSON.stringify({ plan_id: plan_id ?? null }),
+    }),
+  sendAgentCommand: (text: string, trigger_type: 'command' | 'voice' = 'command') =>
+    apiFetch<AgentCommandResponse>('/api/agent/command', {
+      method: 'POST',
+      body: JSON.stringify({ text, trigger_type, run_async: true }),
+    }),
+  getAgentRuns: (limit = 10) => apiFetch<AgentRunItem[]>(`/api/agent/runs?limit=${limit}`),
+  transcribeAudio: async (blob: Blob, language: string) => {
+    const fd = new FormData();
+    fd.append('audio', blob, 'recording.webm');
+    fd.append('language', language);
+    const res = await fetch('/api/voice/transcribe', { method: 'POST', body: fd });
+    if (!res.ok) throw new Error(await res.text());
+    return res.json() as Promise<{ text: string; language: string; engine: string }>;
+  },
   getPlan: () => apiFetch<PlanViewResponse>('/api/plan'),
   getCompare: () => apiFetch<CompareResponse>('/api/compare'),
   getCrops: () => apiFetch<CropParamItem[]>('/api/crops'),

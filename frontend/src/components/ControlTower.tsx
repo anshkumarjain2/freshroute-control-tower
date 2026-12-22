@@ -18,12 +18,27 @@ import {
   YAxis,
 } from 'recharts';
 import { api, fmtClock, fmtINR } from '../api';
-import type { AppState, SmsPreview } from '../types';
+import type { AgentRunItem, AppState, SmsPreview } from '../types';
+import { AgentRoom } from './AgentRoom';
 import { MapCanvas } from './MapCanvas';
 
 interface ControlTowerProps {
   state: AppState;
   busy: boolean;
+  runs: AgentRunItem[];
+  agentSending: boolean;
+  caption: string;
+  listening: boolean;
+  voiceLang: 'en-IN' | 'hi-IN';
+  muted: boolean;
+  onToggleLang: () => void;
+  onToggleMute: () => void;
+  onStartTalk: () => void;
+  onStopTalk: () => void;
+  onStopSpeaking: () => void;
+  onSendCommand: (text: string) => void;
+  onApprovePlan: () => void;
+  onRejectPlan: () => void;
   onDelayTruck2: () => void;
   onTempSpike: () => void;
   onColdRoomFail: () => void;
@@ -38,6 +53,20 @@ const RISK_STYLES: Record<string, string> = {
 export const ControlTower: React.FC<ControlTowerProps> = ({
   state,
   busy,
+  runs,
+  agentSending,
+  caption,
+  listening,
+  voiceLang,
+  muted,
+  onToggleLang,
+  onToggleMute,
+  onStartTalk,
+  onStopTalk,
+  onStopSpeaking,
+  onSendCommand,
+  onApprovePlan,
+  onRejectPlan,
   onDelayTruck2,
   onTempSpike,
   onColdRoomFail,
@@ -160,6 +189,28 @@ export const ControlTower: React.FC<ControlTowerProps> = ({
           </span>
         )}
       </div>
+
+      {/* Live CrewAI Agent Room + Voice Push-to-Talk + Approval Gate */}
+      <AgentRoom
+        runs={runs}
+        llmConfigured={Boolean(state.llm_configured)}
+        llmModel={state.llm_model || 'gemini/gemini-3.6-flash'}
+        proposedPlan={state.proposed_plan}
+        activePlan={state.active_plan}
+        sending={agentSending}
+        caption={caption}
+        listening={listening}
+        voiceLang={voiceLang}
+        muted={muted}
+        onToggleLang={onToggleLang}
+        onToggleMute={onToggleMute}
+        onStartTalk={onStartTalk}
+        onStopTalk={onStopTalk}
+        onStopSpeaking={onStopSpeaking}
+        onSendCommand={onSendCommand}
+        onApprovePlan={onApprovePlan}
+        onRejectPlan={onRejectPlan}
+      />
 
       {/* Main Split: Map + Fleet | Risk-Ranked Batches */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">

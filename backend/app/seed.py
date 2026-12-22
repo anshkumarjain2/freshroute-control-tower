@@ -11,6 +11,8 @@ import random
 from sqlalchemy.orm import Session
 
 from app.models import (
+    AgentRun,
+    AgentStep,
     Batch,
     BenchmarkRun,
     Crop,
@@ -404,7 +406,9 @@ def reset_and_seed_db(
     clear_benchmarks: bool = False,
 ) -> dict:
     """Clear operational tables and seed fresh deterministic demo data."""
-    # Delete child tables first to honor foreign keys
+    # Delete child tables first to honor foreign keys (agent_steps -> agent_runs -> plans)
+    db.query(AgentStep).delete()
+    db.query(AgentRun).delete()
     db.query(PlanStop).delete()
     db.query(Plan).delete()
     db.query(TemperatureReading).delete()
