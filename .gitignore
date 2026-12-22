@@ -16,6 +16,9 @@ frontend/.vite/
 
 # Environment & IDE
 .env
+.env.local
+frontend/.env.local
 .vscode/
 .idea/
 *.log
+.vercel/

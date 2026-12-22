@@ -3,14 +3,19 @@ import {
   Activity,
   BarChart3,
   CalendarClock,
+  LogIn,
+  LogOut,
   Pause,
   Play,
   RotateCcw,
   Sprout,
   Sun,
   Snowflake,
+  User,
 } from 'lucide-react';
+import type { Session } from '@supabase/supabase-js';
 import { api } from './api';
+import { supabase } from './lib/supabase';
 import type {
   AgentRunItem,
   AppState,
@@ -19,6 +24,7 @@ import type {
   CropParamItem,
   PlanViewResponse,
 } from './types';
+import { AuthGate } from './components/AuthGate';
 import { ControlTower } from './components/ControlTower';
 import { PlanView } from './components/PlanView';
 import { CompareView } from './components/CompareView';
@@ -42,8 +48,35 @@ export default function App() {
   const [benchmarkBusy, setBenchmarkBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [guestMode, setGuestMode] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
 
   const warnedRef = useRef<Set<string>>(new Set());
+
+  // Listen for Supabase Auth session changes
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session ?? null);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession ?? null);
+      if (nextSession) {
+        setShowAuthModal(false);
+        setGuestMode(false);
+      }
+    });
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  const handleSignOut = async () => {
+    if (supabase) await supabase.auth.signOut();
+    setSession(null);
+    setGuestMode(true);
+  };
 
   const refreshAll = useCallback(async () => {
     try {
@@ -320,6 +353,30 @@ export default function App() {
               <RotateCcw className="h-4 w-4" />
               Reset Demo
             </button>
+
+            {session ? (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1 text-xs">
+                <User className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="max-w-[140px] truncate font-bold text-emerald-200">
+                  {session.user.email}
+                </span>
+                <button
+                  onClick={() => void handleSignOut()}
+                  title="Sign out"
+                  className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setShowAuthModal(true)}
+                className="flex items-center gap-1.5 rounded-lg border border-indigo-500/50 bg-indigo-600/20 px-3 py-1.5 text-xs font-bold text-indigo-200 hover:bg-indigo-600/35"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                {guestMode ? 'Sign In' : 'Login / Sign Up'}
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -375,6 +432,21 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Supabase Login / Signup Modal (with Guest Demo Mode option) */}
+      {(showAuthModal || (!session && !guestMode)) && (
+        <AuthGate
+          onContinueGuest={() => {
+            setGuestMode(true);
+            setShowAuthModal(false);
+          }}
+          onAuthenticated={() => {
+            setGuestMode(false);
+            setShowAuthModal(false);
+          }}
+          onClose={showAuthModal ? () => setShowAuthModal(false) : undefined}
+        />
+      )}
 
       {/* Confirmation Dialog before Reset Demo */}
       {confirmReset && (

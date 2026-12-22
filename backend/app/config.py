@@ -13,9 +13,19 @@ os.environ.setdefault("CREWAI_TRACING_ENABLED", "false")
 os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
 
 
+def _default_database_url() -> str:
+    env_url = os.getenv("DATABASE_URL", "").strip()
+    if env_url:
+        return env_url
+    # On Vercel serverless, the project directory is read-only; /tmp is writable.
+    if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
+        return "sqlite:////tmp/freshroute.db"
+    return "sqlite:///./freshroute.db"
+
+
 @dataclass(frozen=True)
 class Settings:
-    database_url: str = os.getenv("DATABASE_URL", "sqlite:///./freshroute.db")
+    database_url: str = _default_database_url()
     default_seed: int = int(os.getenv("DEFAULT_SEED", "42"))
     default_weather_mode: str = os.getenv("DEFAULT_WEATHER_MODE", "may_heatwave")
     shelf_life_step_minutes: int = int(os.getenv("SHELF_LIFE_STEP_MINUTES", "5"))
@@ -23,6 +33,10 @@ class Settings:
     road_tortuosity_factor: float = float(os.getenv("ROAD_TORTUOSITY_FACTOR", "1.3"))
     ortools_time_limit_seconds: int = int(os.getenv("ORTOOLS_TIME_LIMIT_SECONDS", "5"))
     agent_ortools_time_limit_seconds: int = int(os.getenv("AGENT_ORTOOLS_TIME_LIMIT_SECONDS", "2"))
+
+    # Supabase Auth / project metadata
+    supabase_url: str = os.getenv("SUPABASE_URL", "")
+    supabase_publishable_key: str = os.getenv("SUPABASE_PUBLISHABLE_KEY", "")
 
     # LLM & CrewAI config (Gemini 3.6 Flash default; keys strictly on backend)
     llm_model: str = os.getenv("FRESHROUTE_LLM_MODEL", "gemini/gemini-3.6-flash")

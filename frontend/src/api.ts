@@ -1,3 +1,4 @@
+import { supabase } from './lib/supabase';
 import type {
   AgentCommandResponse,
   AgentRunItem,
@@ -10,8 +11,18 @@ import type {
 } from './types';
 
 async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
+  let authHeader: Record<string, string> = {};
+  if (supabase) {
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (token) authHeader = { Authorization: `Bearer ${token}` };
+    } catch {
+      // ignore offline session read issues
+    }
+  }
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeader, ...(options?.headers || {}) },
     ...options,
   });
   if (!res.ok) {

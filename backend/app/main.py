@@ -10,7 +10,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -93,7 +93,42 @@ def health():
         "version": "2.0.0",
         "llm_model": settings.llm_model,
         "llm_configured": settings.llm_configured,
+        "supabase_configured": bool(settings.supabase_url),
     }
+
+
+@app.get("/api/auth/me")
+def auth_me(authorization: str | None = Header(default=None)):
+    """Verify Supabase access token via Supabase Auth API when configured."""
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return {"authenticated": False, "mode": "guest"}
+    if not settings.supabase_url or not settings.supabase_publishable_key:
+        return {"authenticated": False, "mode": "offline_or_unconfigured"}
+    import httpx
+
+    token = authorization.split(" ", 1)[1].strip()
+    try:
+        resp = httpx.get(
+            f"{settings.supabase_url.rstrip('/')}/auth/v1/user",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "apikey": settings.supabase_publishable_key,
+            },
+            timeout=5.0,
+        )
+        if resp.status_code != 200:
+            raise HTTPException(status_code=401, detail="Invalid or expired Supabase token")
+        user = resp.json()
+        return {
+            "authenticated": True,
+            "id": user.get("id"),
+            "email": user.get("email"),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning("Supabase token verification failed: %s", exc)
+        return {"authenticated": False, "mode": "unreachable"}
 
 
 @app.get("/api/state")
