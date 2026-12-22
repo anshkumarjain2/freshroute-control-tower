@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import asdict
 from sqlalchemy.orm import Session
 
@@ -194,6 +195,7 @@ class SimulationManager:
     """Maintains live demo simulation state backed by SQLite/PostgreSQL."""
 
     def __init__(self) -> None:
+        self._init_lock = threading.Lock()
         self.seed: int = settings.default_seed
         self.weather_mode: str = settings.default_weather_mode
         self.sim_time_min: float = 0.0
@@ -205,8 +207,11 @@ class SimulationManager:
         self.last_temp_log_min: float = -10.0
 
     def ensure_initialized(self, db: Session) -> None:
-        if db.query(Batch).count() == 0 or db.query(Plan).count() == 0:
-            self.reset(db, seed=self.seed, weather_mode=self.weather_mode)
+        if db.query(Batch).count() > 0 and db.query(Plan).count() > 0:
+            return
+        with self._init_lock:
+            if db.query(Batch).count() == 0 or db.query(Plan).count() == 0:
+                self.reset(db, seed=self.seed, weather_mode=self.weather_mode)
 
     def reset(self, db: Session, seed: int | None = None, weather_mode: str | None = None) -> dict:
         self.seed = seed if seed is not None else settings.default_seed
