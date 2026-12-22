@@ -15,6 +15,7 @@ times and temperatures.
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import time
@@ -314,6 +315,90 @@ def _evaluate_batch_trip(
     return pickup_min, arrival_min, life_at_eval, loss_frac, recovered, loss_inr
 
 
+def _python_vrp_order_wave(
+    wave_batches: list[BatchData],
+    vehicle: VehicleData,
+    dest_map: dict[int, LocationData],
+    depart_min: float,
+    ctx: ScenarioContext,
+) -> tuple[list[tuple[BatchData, LocationData]], str]:
+    """Exact permutation / nearest-neighbor VRP wave solver (used on serverless or fallback)."""
+    mandi_loc = ctx.locations_by_code["mandi_choithram"]
+    amb_now = _forecast_ambient(depart_min, ctx)
+
+    fefo_order = sorted(
+        wave_batches,
+        key=lambda b: (
+            remaining_hours(b.crop, b.life_used_at_plan, amb_now),
+            -(b.weight_kg * b.crop.price_per_kg_inr),
+        ),
+    )
+    remaining_w = list(wave_batches)
+    nn_order: list[BatchData] = []
+    cur_lat, cur_lon = mandi_loc.lat, mandi_loc.lon
+    while remaining_w:
+        best_b = min(
+            remaining_w,
+            key=lambda b: (
+                forecast_travel_minutes(
+                    cur_lat, cur_lon,
+                    ctx.locations[b.origin_id].lat, ctx.locations[b.origin_id].lon,
+                    vehicle.avg_speed_kmh,
+                )
+                + max(0.0, remaining_hours(b.crop, b.life_used_at_plan, amb_now) * 18.0)
+            ),
+        )
+        remaining_w.remove(best_b)
+        nn_order.append(best_b)
+        cur_lat = ctx.locations[best_b.origin_id].lat
+        cur_lon = ctx.locations[best_b.origin_id].lon
+
+    def _wave_fc_loss(order: list[BatchData]) -> float:
+        t_cur = depart_min
+        c_lat, c_lon = mandi_loc.lat, mandi_loc.lon
+        total_l = 0.0
+        pick_t: dict[int, float] = {}
+        pick_life: dict[int, float] = {}
+        for b in order:
+            o = ctx.locations[b.origin_id]
+            t_cur += forecast_travel_minutes(c_lat, c_lon, o.lat, o.lon, vehicle.avg_speed_kmh)
+            lp = integrate_life_used(
+                b.crop, b.life_used_at_plan, ctx.sim_time_min, t_cur,
+                lambda t: _forecast_ambient(t, ctx) - 2.0,
+            )
+            pick_t[b.id] = t_cur
+            pick_life[b.id] = lp
+            t_cur += 6.0
+            c_lat, c_lon = o.lat, o.lon
+        t_cur += forecast_travel_minutes(c_lat, c_lon, mandi_loc.lat, mandi_loc.lon, vehicle.avg_speed_kmh)
+        for b in order:
+            dest = dest_map[b.id]
+            arr = t_cur if dest.id == mandi_loc.id else pick_t[b.id] + forecast_travel_minutes(
+                ctx.locations[b.origin_id].lat, ctx.locations[b.origin_id].lon, dest.lat, dest.lon, vehicle.avg_speed_kmh
+            )
+            lf = integrate_life_used(
+                b.crop, pick_life[b.id], pick_t[b.id], arr,
+                lambda t: vehicle_temp_c(vehicle.vehicle_type, vehicle.target_temp_c, _forecast_ambient(t, ctx), vehicle.temp_spike_delta_c),
+            )
+            loss_f = delivery_loss_fraction(lf, ctx.safe_remaining_life_pct)
+            gross = b.weight_kg * b.crop.price_per_kg_inr
+            total_l += gross - gross * dest.price_multiplier * (1.0 - loss_f)
+        return total_l
+
+    best_order = fefo_order
+    if len(wave_batches) <= 5:
+        best_loss = float("inf")
+        for perm in itertools.permutations(wave_batches):
+            cand = list(perm)
+            l_val = _wave_fc_loss(cand)
+            if l_val < best_loss:
+                best_loss = l_val
+                best_order = cand
+    else:
+        best_order = fefo_order if _wave_fc_loss(fefo_order) <= _wave_fc_loss(nn_order) else nn_order
+    return [(b, dest_map[b.id]) for b in best_order], "python_vrp_solver"
+
+
 def _ortools_order_wave(
     wave_batches: list[BatchData],
     vehicle: VehicleData,
@@ -326,14 +411,11 @@ def _ortools_order_wave(
     Falls back cleanly to deterministic greedy value-urgency ordering if OR-Tools is unavailable
     or fails to find a feasible solution.
     """
-    if len(wave_batches) <= 1 or not ORTOOLS_AVAILABLE:
-        ordered = sorted(
-            wave_batches,
-            key=lambda b: -urgency_score(
-                b.crop, b.weight_kg, b.life_used_at_plan, _forecast_ambient(depart_min, ctx)
-            ),
-        )
-        return [(b, dest_map[b.id]) for b in ordered], ("ortools" if len(wave_batches) <= 1 and ORTOOLS_AVAILABLE else "greedy_fallback")
+    if len(wave_batches) <= 1:
+        return [(b, dest_map[b.id]) for b in wave_batches], ("ortools" if ORTOOLS_AVAILABLE else "python_vrp_solver")
+
+    if not ORTOOLS_AVAILABLE:
+        return _python_vrp_order_wave(wave_batches, vehicle, dest_map, depart_min, ctx)
 
     try:
         # Build nodes: 0 = vehicle start, for each batch i: pickup = 1+2*i, dropoff = 2+2*i
@@ -457,30 +539,8 @@ def _ortools_order_wave(
                 ordered.append((b, dest_map[b.id]))
         return ordered, "ortools"
     except Exception as exc:
-        logger.warning("OR-Tools wave solve using Python VRP heuristic: %s", exc)
-        # Urgency-constrained nearest-neighbor VRP ordering (never zigzags!)
-        mandi_loc = ctx.locations_by_code["mandi_choithram"]
-        amb_now = _forecast_ambient(depart_min, ctx)
-        remaining_w = list(wave_batches)
-        ordered_nn: list[tuple[BatchData, LocationData]] = []
-        cur_lat, cur_lon = mandi_loc.lat, mandi_loc.lon
-        while remaining_w:
-            best_b = min(
-                remaining_w,
-                key=lambda b: (
-                    forecast_travel_minutes(
-                        cur_lat, cur_lon,
-                        ctx.locations[b.origin_id].lat, ctx.locations[b.origin_id].lon,
-                        vehicle.avg_speed_kmh,
-                    )
-                    + max(0.0, remaining_hours(b.crop, b.life_used_at_plan, amb_now) * 8.0)
-                ),
-            )
-            remaining_w.remove(best_b)
-            ordered_nn.append((best_b, dest_map[best_b.id]))
-            cur_lat = ctx.locations[best_b.origin_id].lat
-            cur_lon = ctx.locations[best_b.origin_id].lon
-        return ordered_nn, "python_vrp_solver"
+        logger.warning("OR-Tools wave solve falling back to Python VRP solver: %s", exc)
+        return _python_vrp_order_wave(wave_batches, vehicle, dest_map, depart_min, ctx)
 
 
 def _cold_store_allowed(batch: BatchData, cold_loc: LocationData, ctx: ScenarioContext, cold_used_kg: float, cold_crops: list[CropParams]) -> bool:
@@ -518,7 +578,7 @@ def _choose_best_destination(
         return mandi, "Direct to main market (no rescue strategy)."
 
     _p, arr_m, lm, loss_m, rec_m, _l_inr_m = _evaluate_batch_trip(
-        batch, vehicle, mandi, depart_min, ctx, use_actual=False, extra_leg_min=extra_leg_min * 0.75
+        batch, vehicle, mandi, depart_min, ctx, use_actual=False, extra_leg_min=extra_leg_min
     )
     if loss_m <= 0.02:
         return mandi, "main_market"
@@ -534,7 +594,7 @@ def _choose_best_destination(
             _pc, _ac, lc, _loss_c, rec_c, _ = _evaluate_batch_trip(
                 batch, vehicle, loc, depart_min, ctx, use_actual=False, extra_leg_min=min(extra_leg_min, 20.0)
             )
-            if rec_c > best_rec + 250:
+            if rec_c > best_rec + 2200:
                 best_loc = loc
                 best_rec = rec_c
                 best_tag = "cold_store"
@@ -542,7 +602,7 @@ def _choose_best_destination(
             _ps, arr_s, _ls, _loss_s, rec_s, _ = _evaluate_batch_trip(
                 batch, vehicle, loc, depart_min, ctx, use_actual=False, extra_leg_min=0.0
             )
-            if rec_s > best_rec + 250:
+            if rec_s > best_rec + 2200:
                 best_loc = loc
                 best_rec = rec_s
                 best_tag = "secondary_buyer"
@@ -600,6 +660,7 @@ def _simulate_vehicle_trip(
     life_at_pickup_fc: dict[int, float] = {}
     life_at_pickup_act: dict[int, float] = {}
     onboard_mandi: list[tuple[BatchData, LocationData, str]] = []
+    onboard_rescue: list[tuple[BatchData, LocationData, str]] = []
 
     def _record_dropoff(
         b: BatchData,
@@ -833,24 +894,28 @@ def _simulate_vehicle_trip(
         cur_loc = origin
 
         if dest.location_type in ("cold_store", "secondary_buyer"):
-            # Deliver rescue batch immediately to stop heat decay!
-            d_km = road_distance_km(cur_loc.lat, cur_loc.lon, dest.lat, dest.lon)
-            total_dist += d_km
-            dl_fc = forecast_travel_minutes(
-                cur_loc.lat, cur_loc.lon, dest.lat, dest.lon, vehicle.avg_speed_kmh
-            )
-            dl_act = actual_travel_minutes(
-                cur_loc.lat, cur_loc.lon, dest.lat, dest.lon, vehicle.avg_speed_kmh,
-                ctx.seed, cur_loc.code, dest.code, trip_index,
-            )
-            d_arr_fc = t_fc + dl_fc
-            d_arr_act = t_act + dl_act
-            _record_dropoff(b, dest, dest_reason, d_arr_fc, d_arr_act)
-            t_fc = d_arr_fc + 6.0
-            t_act = d_arr_act + 6.0
-            cur_loc = dest
+            # Deliver rescue batch after pickups (or immediately only if no other urgent batches remain)
+            onboard_rescue.append((b, dest, dest_reason))
         else:
             onboard_mandi.append((b, dest, dest_reason))
+
+    # 1b. Deliver rescue batches before final Mandi dropoff (so Mandi batches aren't delayed mid-pickup!)
+    for b, dest, dest_reason in onboard_rescue:
+        d_km = road_distance_km(cur_loc.lat, cur_loc.lon, dest.lat, dest.lon)
+        total_dist += d_km
+        dl_fc = forecast_travel_minutes(
+            cur_loc.lat, cur_loc.lon, dest.lat, dest.lon, vehicle.avg_speed_kmh
+        )
+        dl_act = actual_travel_minutes(
+            cur_loc.lat, cur_loc.lon, dest.lat, dest.lon, vehicle.avg_speed_kmh,
+            ctx.seed, cur_loc.code, dest.code, trip_index,
+        )
+        d_arr_fc = t_fc + dl_fc
+        d_arr_act = t_act + dl_act
+        _record_dropoff(b, dest, dest_reason, d_arr_fc, d_arr_act)
+        t_fc = d_arr_fc + 6.0
+        t_act = d_arr_act + 6.0
+        cur_loc = dest
 
     # 2. Deliver remaining main-market batches together at Choithram Mandi
     if onboard_mandi:
@@ -1014,27 +1079,20 @@ def run_strategy(
                 still_waiting.append(b)
                 continue
 
-            if is_freshroute:
+            if allow_rescue:
                 # Avoid mixing ethylene producers + sensitive crops in enclosed reefer if alternatives exist
                 if next_veh.vehicle_type == "refrigerated" and wave_crops:
                     if any(has_ethylene_conflict(b.crop, c) for c in wave_crops):
                         if len(still_waiting) < len(remaining):
                             still_waiting.append(b)
                             continue
+            if allow_rescue:
                 # Avoid wasting scarce refrigerated space on very hardy potato while fragile batches remain
                 if next_veh.vehicle_type == "refrigerated" and b.crop.code == "potato":
                     has_fragile_open = any(x.crop.code != "potato" for x in still_waiting)
                     if has_fragile_open and trip_idx == 0:
                         still_waiting.append(b)
                         continue
-                # Avoid putting ultra-perishable spinach/coriander on an open truck if a reefer frees up very soon
-                if next_veh.vehicle_type == "open" and b.is_high_risk:
-                    reefers = [v for v in active_vehs if v.vehicle_type == "refrigerated"]
-                    if reefers:
-                        soonest_reefer = min(veh_available[v.id] for v in reefers)
-                        if soonest_reefer <= depart_min + 25.0 and len(remaining) > len(wave) + 2:
-                            still_waiting.append(b)
-                            continue
 
             wave.append(b)
             wave_crops.append(b.crop)
