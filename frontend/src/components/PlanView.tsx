@@ -1,14 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, Check, Copy, Download, ExternalLink, Info, MapPin, MessageSquare, Package, Send, Truck, X } from 'lucide-react';
+import { ArrowRight, Check, Copy, Download, ExternalLink, Info, MapPin, Package, Send, Truck, X } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api, fmtClock, fmtINR } from '../api';
 import type { BatchOutcomeItem, CropParamItem, PlanData, PlanStopItem, PlanViewResponse } from '../types';
-import { buildDriverDispatchMessage, buildDriverSmsUrl, getDriverPhone, getDriverViewUrl } from '../utils/driverDispatch';
+import { buildDriverDispatchMessage, downloadDriverPdf, getDriverPhone, getDriverViewUrl } from '../utils/driverDispatch';
 import { TruckRouteMap } from './TruckRouteMap';
 
 interface PlanViewProps {
   planView: PlanViewResponse | null;
   crops: CropParamItem[];
+  busy?: boolean;
   onApprovePlan?: () => void;
   onRejectPlan?: () => void;
 }
@@ -127,10 +128,11 @@ function TruckRoutePicture({
   const [tgStatus, setTgStatus] = useState<Record<string, string>>({});
 
   const sendTelegram = async (vCode: string) => {
+    if (tgStatus[vCode] === 'Sending...') return;
     setTgStatus((prev) => ({ ...prev, [vCode]: 'Sending...' }));
     try {
-      await api.dispatchTelegram(vCode);
-      setTgStatus((prev) => ({ ...prev, [vCode]: 'Sent!' }));
+      const res = await api.dispatchTelegram(vCode, plan);
+      setTgStatus((prev) => ({ ...prev, [vCode]: res.skipped_duplicate ? 'Already sent' : 'Sent!' }));
       window.setTimeout(() => {
         setTgStatus((prev) => {
           const nxt = { ...prev };
@@ -232,13 +234,6 @@ function TruckRoutePicture({
                   <Send className="h-3.5 w-3.5" />
                   {tgStatus[vCode] || 'Telegram'}
                 </button>
-                <a
-                  href={buildDriverSmsUrl(plan, vCode, driverPhone)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-outline-soft bg-surface-low px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-mid"
-                >
-                  <MessageSquare className="h-3.5 w-3.5 text-primary" />
-                  SMS
-                </a>
                 <button
                   type="button"
                   onClick={() => {
@@ -260,14 +255,14 @@ function TruckRoutePicture({
                   <ExternalLink className="h-3.5 w-3.5" />
                   Driver View
                 </a>
-                <a
-                  href={`/api/plan/driver-pdf?vehicle_code=${encodeURIComponent(vCode)}`}
-                  download={`FreshRoute_${vCode}_Trip_Sheet.pdf`}
+                <button
+                  type="button"
+                  onClick={() => void downloadDriverPdf(plan, vCode)}
                   className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-xs font-extrabold text-on-primary hover:opacity-95"
                 >
                   <Download className="h-3.5 w-3.5" />
                   PDF
-                </a>
+                </button>
                 {vOutcomes.map((o) => (
                   <span
                     key={o.batch_code}
@@ -396,17 +391,19 @@ function TruckRoutePicture({
   );
 }
 
-export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePlan, onRejectPlan }) => {
+export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, busy = false, onApprovePlan, onRejectPlan }) => {
   const [showBaseline, setShowBaseline] = useState(false);
   const [showCropModal, setShowCropModal] = useState(false);
   const [selectedTruck, setSelectedTruck] = useState<string>('ALL');
   const [tgStatus, setTgStatus] = useState<Record<string, string>>({});
 
   const sendTelegram = async (vCode: string) => {
+    if (tgStatus[vCode] === 'Sending...') return;
     setTgStatus((prev) => ({ ...prev, [vCode]: 'Sending...' }));
     try {
-      await api.dispatchTelegram(vCode);
-      setTgStatus((prev) => ({ ...prev, [vCode]: 'Sent!' }));
+      const targetPlan = planView?.proposed || planView?.current;
+      const res = await api.dispatchTelegram(vCode, targetPlan);
+      setTgStatus((prev) => ({ ...prev, [vCode]: res.skipped_duplicate ? 'Already sent' : 'Sent!' }));
       window.setTimeout(() => {
         setTgStatus((prev) => {
           const nxt = { ...prev };
@@ -540,13 +537,6 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
                 {tgStatus[selectedTruck] || `Telegram ${selectedTruck}`}
               </button>
               <a
-                href={buildDriverSmsUrl(activePlan, selectedTruck, getDriverPhone(selectedTruck))}
-                className="inline-flex items-center gap-1 rounded-lg border border-outline-soft bg-surface-low px-2.5 py-1 text-xs font-bold text-ink hover:bg-surface-mid"
-              >
-                <MessageSquare className="h-3.5 w-3.5 text-primary" />
-                SMS
-              </a>
-              <a
                 href={getDriverViewUrl(selectedTruck)}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -557,18 +547,14 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
               </a>
             </>
           )}
-          <a
-            href={`/api/plan/driver-pdf${selectedTruck !== 'ALL' ? `?vehicle_code=${encodeURIComponent(selectedTruck)}` : ''}`}
-            download={
-              selectedTruck !== 'ALL'
-                ? `FreshRoute_${selectedTruck}_Trip_Sheet.pdf`
-                : 'FreshRoute_All_Trucks_Trip_Sheet.pdf'
-            }
+          <button
+            type="button"
+            onClick={() => void downloadDriverPdf(activePlan, selectedTruck)}
             className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1 text-xs font-extrabold text-on-primary hover:opacity-95"
           >
             <Download className="h-3.5 w-3.5" />
             Download Driver PDF
-          </a>
+          </button>
         </div>
       </div>
 
@@ -586,12 +572,12 @@ export const PlanView: React.FC<PlanViewProps> = ({ planView, crops, onApprovePl
             </span>
             <div className="flex gap-2">
               {onApprovePlan && (
-                <button onClick={onApprovePlan} className="rounded-md bg-safe px-3 py-1 font-extrabold text-on-safe hover:opacity-95">
-                  Approve &amp; Apply
+                <button disabled={busy} onClick={onApprovePlan} className="rounded-md bg-safe px-3 py-1 font-extrabold text-on-safe hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-60">
+                  {busy ? 'Applying...' : 'Approve & Apply'}
                 </button>
               )}
               {onRejectPlan && (
-                <button onClick={onRejectPlan} className="rounded-md border border-danger bg-surface-lowest px-3 py-1 font-bold text-danger hover:bg-danger-container">
+                <button disabled={busy} onClick={onRejectPlan} className="rounded-md border border-danger bg-surface-lowest px-3 py-1 font-bold text-danger hover:bg-danger-container disabled:cursor-not-allowed disabled:opacity-60">
                   Reject
                 </button>
               )}

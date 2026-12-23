@@ -62,8 +62,8 @@ export function buildDriverDispatchMessage(plan: PlanData, vCode: string): strin
   const driverUrl = getDriverViewUrl(vCode);
   const pdfUrl =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/api/plan/driver-pdf?vehicle_code=${encodeURIComponent(vCode)}`
-      : `/api/plan/driver-pdf?vehicle_code=${encodeURIComponent(vCode)}`;
+      ? `${window.location.origin}/api/plan/driver-pdf?vehicle_code=${encodeURIComponent(vCode)}&v=${plan.version}`
+      : `/api/plan/driver-pdf?vehicle_code=${encodeURIComponent(vCode)}&v=${plan.version}`;
 
   return [
     `🚛 FreshRoute Dispatch — ${vCode} (Plan v${plan.version})`,
@@ -86,7 +86,33 @@ export function getDriverViewUrl(vCode: string): string {
   return `/driver/${encodeURIComponent(vCode)}`;
 }
 
-export function buildDriverSmsUrl(plan: PlanData, vCode: string, phone?: string): string {
-  const digits = (phone || getDriverPhone(vCode)).replace(/\D/g, '') || '919826011000';
-  return `sms:+${digits}?body=${encodeURIComponent(buildDriverDispatchMessage(plan, vCode))}`;
+export async function downloadDriverPdf(plan: PlanData, vehicleCode?: string): Promise<void> {
+  const cleanCode = vehicleCode && vehicleCode.toUpperCase() !== 'ALL' ? vehicleCode.toUpperCase() : undefined;
+  const filename = cleanCode
+    ? `FreshRoute_${cleanCode}_Trip_Sheet_v${plan.version}.pdf`
+    : `FreshRoute_All_Trucks_Trip_Sheet_v${plan.version}.pdf`;
+
+  const res = await fetch('/api/plan/driver-pdf', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    cache: 'no-store',
+    body: JSON.stringify({ plan, vehicle_code: cleanCode }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Failed to generate PDF (${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }

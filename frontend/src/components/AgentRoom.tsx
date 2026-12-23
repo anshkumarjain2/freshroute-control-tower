@@ -39,6 +39,7 @@ interface AgentRoomProps {
   onSendCommand: (text: string) => void;
   onApprovePlan: () => void;
   onRejectPlan: () => void;
+  busy?: boolean;
   onClose?: () => void;
   onInspect?: (title: string, subtitle: string, body: string) => void;
 }
@@ -119,7 +120,7 @@ function extractKpiPills(text: string): string[] {
   for (const re of patterns) {
     const matches = text.match(re) || [];
     for (const raw of matches) {
-      const clean = raw.trim().replace(/\s+/g, ' ');
+      const clean = raw.trim().replace(/\s+/g, ' ').replace(/[,.;:]+$/, '');
       const key = clean.toLowerCase();
       if (!seen.has(key) && pills.length < 4) {
         seen.add(key);
@@ -147,6 +148,7 @@ export const AgentRoom: React.FC<AgentRoomProps> = ({
   onSendCommand,
   onApprovePlan,
   onRejectPlan,
+  busy = false,
   onClose,
 }) => {
   const [input, setInput] = useState('');
@@ -380,20 +382,27 @@ export const AgentRoom: React.FC<AgentRoomProps> = ({
                 Loss {fmtINR(proposedPlan.total_loss_inr)} ({proposedPlan.safe_delivery_pct.toFixed(1)}% safe)
                 {activePlan ? ` vs v${activePlan.version} ${fmtINR(activePlan.total_loss_inr)}` : ''}
               </div>
+              {proposedPlan.decision_log && proposedPlan.decision_log.length > 0 && (
+                <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-amber-950/90">
+                  {proposedPlan.decision_log[0]}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
+                disabled={busy}
                 onClick={onApprovePlan}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
+                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <CheckCircle2 className="h-3.5 w-3.5" />
-                Approve
+                {busy ? 'Applying...' : 'Approve'}
               </button>
               <button
                 type="button"
+                disabled={busy}
                 onClick={onRejectPlan}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <XCircle className="h-3.5 w-3.5" />
                 Reject
@@ -406,16 +415,17 @@ export const AgentRoom: React.FC<AgentRoomProps> = ({
               <button
                 key={vCode}
                 type="button"
+                disabled={tgSent[vCode] === '...'}
                 onClick={async () => {
                   setTgSent((p) => ({ ...p, [vCode]: '...' }));
                   try {
-                    await api.dispatchTelegram(vCode);
-                    setTgSent((p) => ({ ...p, [vCode]: 'Sent' }));
+                    const res = await api.dispatchTelegram(vCode, proposedPlan || activePlan);
+                    setTgSent((p) => ({ ...p, [vCode]: res.skipped_duplicate ? 'Already sent' : 'Sent' }));
                   } catch {
                     setTgSent((p) => ({ ...p, [vCode]: 'Err' }));
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-md bg-[#0088cc] px-2 py-0.5 text-[10px] font-bold text-white hover:opacity-95"
+                className="inline-flex items-center gap-1 rounded-md bg-[#0088cc] px-2 py-0.5 text-[10px] font-bold text-white hover:opacity-95 disabled:opacity-60"
               >
                 <Send className="h-3 w-3" />
                 Telegram {vCode} {tgSent[vCode] ? `(${tgSent[vCode]})` : ''}
@@ -476,7 +486,7 @@ export const AgentRoom: React.FC<AgentRoomProps> = ({
                     </div>
                   )}
 
-                  <p className="text-xs leading-relaxed text-slate-800">{replyBody}</p>
+                  <p className="whitespace-pre-line text-xs leading-relaxed text-slate-800">{replyBody}</p>
 
                   {/* Collapsible Trace Footer */}
                   <div className="mt-2.5 border-t border-slate-100 pt-2">

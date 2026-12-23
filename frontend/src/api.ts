@@ -6,6 +6,7 @@ import type {
   BenchmarkResponse,
   CompareResponse,
   CropParamItem,
+  PlanData,
   PlanViewResponse,
   SmsPreview,
   WarehousesResponse,
@@ -99,10 +100,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  approvePlan: (plan_id?: number) =>
+  approvePlan: (plan_id?: number, proposed_plan?: PlanData | null) =>
     apiFetch<AppState>('/api/plan/approve', {
       method: 'POST',
-      body: JSON.stringify({ plan_id: plan_id ?? null }),
+      body: JSON.stringify({ plan_id: plan_id ?? null, proposed_plan: proposed_plan ?? null }),
     }),
   rejectPlan: (plan_id?: number) =>
     apiFetch<AppState>('/api/plan/reject', {
@@ -168,12 +169,15 @@ export const api = {
       body: JSON.stringify({ num_scenarios, base_seed, weather_mode }),
     }),
   getSmsPreview: (batchCode: string) => apiFetch<SmsPreview>(`/api/sms-preview/${batchCode}`),
-  dispatchTelegram: (vehicleCode: string, chatId?: string) =>
-    apiFetch<{ sent: boolean; vehicle_code: string; chat_id: string }>(
+  dispatchTelegram: (vehicleCode: string, plan?: PlanData | null, chatId?: string, force?: boolean) =>
+    apiFetch<{ sent: boolean; skipped_duplicate?: boolean; vehicle_code: string; chat_id: string }>(
       `/api/dispatch/telegram/${encodeURIComponent(vehicleCode)}${
         chatId ? `?chat_id=${encodeURIComponent(chatId)}` : ''
       }`,
-      { method: 'POST' }
+      {
+        method: 'POST',
+        body: JSON.stringify({ plan: plan ?? null, chat_id: chatId ?? null, force: Boolean(force) }),
+      }
     ),
 };
 

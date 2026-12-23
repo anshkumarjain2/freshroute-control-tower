@@ -3,11 +3,13 @@ import {
   Activity,
   BarChart3,
   CalendarClock,
+  LogOut,
   Radio,
   RotateCcw,
   Warehouse,
 } from 'lucide-react';
 import { api } from './api';
+import { supabase } from './lib/supabase';
 import type {
   AgentRunItem,
   AppState,
@@ -17,6 +19,7 @@ import type {
   PlanViewResponse,
   WarehousesResponse,
 } from './types';
+import { AuthGate } from './components/AuthGate';
 import { ControlTower } from './components/ControlTower';
 import { PlanView } from './components/PlanView';
 import { WarehouseView } from './components/WarehouseView';
@@ -47,6 +50,17 @@ export default function App() {
   const [benchmarkBusy, setBenchmarkBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'none' | 'user' | 'demo'>(() => {
+    if (typeof window === 'undefined') return 'none';
+    if (sessionStorage.getItem('freshroute_demo') === '1') return 'demo';
+    if (!supabase && sessionStorage.getItem('freshroute_user_email')) return 'user';
+    return 'none';
+  });
+  const [authReady, setAuthReady] = useState<boolean>(() => !supabase);
+  const [userEmail, setUserEmail] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return sessionStorage.getItem('freshroute_user_email');
+  });
   const [driverRouteTruck, setDriverRouteTruck] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const m = /^\/driver\/([^/]+)/i.exec(window.location.pathname);
@@ -57,6 +71,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
 
   const warnedRef = useRef<Set<string>>(new Set());
+  const actionBusyRef = useRef(false);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -80,6 +95,35 @@ export default function App() {
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to reach FreshRoute API');
     }
+  }, []);
+
+  useEffect(() => {
+    if (!supabase) {
+      setAuthReady(true);
+      return;
+    }
+    let active = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return;
+      if (data.session?.user) {
+        setAuthMode('user');
+        setUserEmail(data.session.user.email ?? null);
+      }
+      setAuthReady(true);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) {
+        setAuthMode('user');
+        setUserEmail(session.user.email ?? null);
+      } else if (sessionStorage.getItem('freshroute_demo') !== '1') {
+        setAuthMode('none');
+        setUserEmail(null);
+      }
+    });
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -148,17 +192,72 @@ export default function App() {
       if (res.open_screen) {
         setTab(res.open_screen);
       }
+      const confirmedRun: AgentRunItem | null = res.agent_run
+        ? {
+            ...res.agent_run,
+            user_input: res.agent_run.user_input || text,
+            reply_text: res.agent_run.reply_text || res.reply,
+          }
+        : res.reply
+          ? {
+              id: res.agent_run_id || Date.now(),
+              trigger_type: trigger,
+              user_input: text,
+              language: res.language,
+              route_taken: res.route_taken,
+              status: 'completed',
+              model_used: 'gemini',
+              summary_en: res.reply_en || res.reply,
+              summary_hi: res.reply_hi || res.reply,
+              reply_text: res.reply,
+              proposed_plan_id: res.proposed_plan_id ?? null,
+              driver_msg_en: '',
+              driver_msg_hi: '',
+              farmer_msg_en: '',
+              farmer_msg_hi: '',
+              duration_ms: 0,
+              error_message: null,
+              steps: [],
+              created_at: new Date().toISOString(),
+            }
+          : null;
+      if (confirmedRun) {
+        setRuns((prev) => {
+          const merged = new Map<number, AgentRunItem>();
+          merged.set(confirmedRun.id, confirmedRun);
+          for (const r of prev) {
+            if (!merged.has(r.id)) merged.set(r.id, r);
+          }
+          return Array.from(merged.values())
+            .sort((a, b) => b.id - a.id)
+            .slice(0, 12);
+        });
+      }
+      if (res.reply) {
+        voiceRef.current?.(res.reply, res.language);
+      }
       const [p, wh, c, rns] = await Promise.all([
-        api.getPlan(),
-        api.getWarehouses(),
-        api.getCompare(),
-        api.getAgentRuns(10),
+        api.getPlan().catch(() => null),
+        api.getWarehouses().catch(() => null),
+        api.getCompare().catch(() => null),
+        api.getAgentRuns(10).catch(() => [] as AgentRunItem[]),
       ]);
-      setPlanView(p);
-      setWarehouses(wh);
-      setCompare(c);
-      setRuns(rns);
-      voiceRef.current?.(res.reply, res.language);
+      if (p) setPlanView(p);
+      if (wh) setWarehouses(wh);
+      if (c) setCompare(c);
+      setRuns((prev) => {
+        const merged = new Map<number, AgentRunItem>();
+        if (confirmedRun) merged.set(confirmedRun.id, confirmedRun);
+        for (const r of rns) {
+          if (!merged.has(r.id)) merged.set(r.id, r);
+        }
+        for (const r of prev) {
+          if (!merged.has(r.id)) merged.set(r.id, r);
+        }
+        return Array.from(merged.values())
+          .sort((a, b) => b.id - a.id)
+          .slice(0, 12);
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Agent command failed');
     } finally {
@@ -214,24 +313,38 @@ export default function App() {
   };
 
   const handleAction = async (fn: () => Promise<AppState>) => {
+    if (actionBusyRef.current) return;
+    actionBusyRef.current = true;
     setBusy(true);
     setError(null);
     try {
       const next = await fn();
       setState(next);
       const [p, wh, c, rns] = await Promise.all([
-        api.getPlan(),
-        api.getWarehouses(),
-        api.getCompare(),
-        api.getAgentRuns(10),
+        api.getPlan().catch(() => null),
+        api.getWarehouses().catch(() => null),
+        api.getCompare().catch(() => null),
+        api.getAgentRuns(10).catch(() => [] as AgentRunItem[]),
       ]);
-      setPlanView(p);
-      setWarehouses(wh);
-      setCompare(c);
-      setRuns(rns);
+      if (p) setPlanView(p);
+      if (wh) setWarehouses(wh);
+      if (c) setCompare(c);
+      setRuns((prev) => {
+        const merged = new Map<number, AgentRunItem>();
+        for (const r of rns) {
+          if (!merged.has(r.id)) merged.set(r.id, r);
+        }
+        for (const r of prev) {
+          if (!merged.has(r.id)) merged.set(r.id, r);
+        }
+        return Array.from(merged.values())
+          .sort((a, b) => b.id - a.id)
+          .slice(0, 12);
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Action failed');
     } finally {
+      actionBusyRef.current = false;
       setBusy(false);
     }
   };
@@ -247,15 +360,26 @@ export default function App() {
       const res = await api.reset(42, mode);
       setState(res.state);
       const [p, wh, c, rns] = await Promise.all([
-        api.getPlan(),
-        api.getWarehouses(),
-        api.getCompare(),
-        api.getAgentRuns(10),
+        api.getPlan().catch(() => null),
+        api.getWarehouses().catch(() => null),
+        api.getCompare().catch(() => null),
+        api.getAgentRuns(10).catch(() => [] as AgentRunItem[]),
       ]);
-      setPlanView(p);
-      setWarehouses(wh);
-      setCompare(c);
-      setRuns(rns);
+      if (p) setPlanView(p);
+      if (wh) setWarehouses(wh);
+      if (c) setCompare(c);
+      setRuns((prev) => {
+        const merged = new Map<number, AgentRunItem>();
+        for (const r of rns) {
+          if (!merged.has(r.id)) merged.set(r.id, r);
+        }
+        for (const r of prev) {
+          if (!merged.has(r.id)) merged.set(r.id, r);
+        }
+        return Array.from(merged.values())
+          .sort((a, b) => b.id - a.id)
+          .slice(0, 12);
+      });
       voice.setCaption('Demo reset to Seed 42.');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Reset failed');
@@ -277,6 +401,16 @@ export default function App() {
     }
   };
 
+  const handleSignOut = async () => {
+    if (supabase) {
+      await supabase.auth.signOut().catch(() => {});
+    }
+    sessionStorage.removeItem('freshroute_demo');
+    sessionStorage.removeItem('freshroute_user_email');
+    setUserEmail(null);
+    setAuthMode('none');
+  };
+
   if (driverRouteTruck) {
     return (
       <DriverView
@@ -286,6 +420,39 @@ export default function App() {
           if (typeof window !== 'undefined') {
             window.history.replaceState({}, '', '/');
           }
+        }}
+      />
+    );
+  }
+
+  if (!authReady) {
+    return (
+      <div
+        className="flex min-h-screen items-center justify-center font-body text-sm font-semibold text-ink-muted"
+        style={{
+          backgroundImage:
+            "linear-gradient(rgba(244, 248, 252, 0.55), rgba(244, 248, 252, 0.65)), url('/bg-freshroute.jpg')",
+          backgroundSize: 'cover',
+          backgroundPosition: 'center',
+        }}
+      >
+        Loading FreshRoute Indore...
+      </div>
+    );
+  }
+
+  if (authMode === 'none') {
+    return (
+      <AuthGate
+        onContinueDemo={() => {
+          sessionStorage.setItem('freshroute_demo', '1');
+          setAuthMode('demo');
+        }}
+        onAuthenticated={(email) => {
+          sessionStorage.removeItem('freshroute_demo');
+          sessionStorage.setItem('freshroute_user_email', email);
+          setUserEmail(email);
+          setAuthMode('user');
         }}
       />
     );
@@ -371,6 +538,16 @@ export default function App() {
               <RotateCcw className="h-3.5 w-3.5" />
               Reset
             </button>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              title={userEmail ? `Signed in as ${userEmail}` : 'Demo mode'}
+              className="flex items-center gap-1 rounded-lg border border-outline-soft bg-surface-lowest px-2.5 py-1 text-xs font-bold text-ink-muted hover:bg-surface-low hover:text-ink"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              {authMode === 'demo' ? 'Exit Demo' : 'Sign Out'}
+            </button>
           </div>
         </div>
       </header>
@@ -412,7 +589,8 @@ export default function App() {
           <PlanView
             planView={planView}
             crops={crops}
-            onApprovePlan={() => void handleAction(() => api.approvePlan(planView?.proposed?.id))}
+            busy={busy}
+            onApprovePlan={() => void handleAction(() => api.approvePlan(planView?.proposed?.id, planView?.proposed || state?.proposed_plan))}
             onRejectPlan={() => void handleAction(() => api.rejectPlan(planView?.proposed?.id))}
           />
         ) : tab === 'warehouses' ? (
@@ -441,7 +619,7 @@ export default function App() {
               })
             }
             onReplan={() => void handleAction(() => api.manualReplan())}
-            onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
+            onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id, state.proposed_plan))}
           />
         )}
 
@@ -463,7 +641,7 @@ export default function App() {
               })
             }
             onReplan={() => void handleAction(() => api.manualReplan())}
-            onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
+            onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id, state.proposed_plan))}
           />
         )}
       </main>
@@ -477,6 +655,7 @@ export default function App() {
           proposedPlan={state.proposed_plan}
           activePlan={state.active_plan}
           sending={agentSending}
+          busy={busy}
           caption={voice.caption}
           listening={voice.listening}
           voiceLang={voice.voiceLang}
@@ -487,7 +666,7 @@ export default function App() {
           onStopTalk={voice.stopTalk}
           onStopSpeaking={voice.stopSpeaking}
           onSendCommand={(text) => void handleAgentCommand(text, 'command')}
-          onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id))}
+          onApprovePlan={() => void handleAction(() => api.approvePlan(state.proposed_plan?.id, state.proposed_plan))}
           onRejectPlan={() => void handleAction(() => api.rejectPlan(state.proposed_plan?.id))}
         />
       )}

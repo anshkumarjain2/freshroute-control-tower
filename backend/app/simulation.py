@@ -580,13 +580,24 @@ class SimulationManager:
         db.commit()
         return self.get_state(db)
 
-    def approve_proposed_plan(self, db: Session, plan_id: int | None = None) -> dict:
+    def approve_proposed_plan(
+        self,
+        db: Session,
+        plan_id: int | None = None,
+        proposed_plan: dict | None = None,
+    ) -> dict:
         """Promote the latest proposed plan (and its fair FIFO/FEFO companions) to applied."""
         self.ensure_initialized(db)
+        target = None
         if plan_id is not None:
             target = db.query(Plan).filter(Plan.id == plan_id, Plan.approval_status == "proposed").first()
-        else:
+        if not target:
             target = self._get_latest_plan(db, "freshroute", approval_status="proposed")
+
+        if not target and proposed_plan:
+            # Stateless/multi-instance serverless fallback: materialize the submitted proposal as applied.
+            target = self._materialize_external_plan(db, proposed_plan, approval_status="applied")
+
         if not target:
             raise ValueError("No proposed plan awaiting approval.")
 
@@ -595,16 +606,27 @@ class SimulationManager:
         db.query(Plan).filter(Plan.version == ver, Plan.approval_status == "proposed").update(
             {"approval_status": "applied"}
         )
-        self.plan_version = ver
+        self.plan_version = max(self.plan_version, ver)
 
         # Update waiting batch assignments from newly applied FreshRoute plan
         summary = json.loads(target.summary_json or "{}")
         batches_by_id = {b.id: b for b in db.query(Batch).all()}
+        batches_by_code = {b.code: b for b in batches_by_id.values()}
+        locs_by_code = {l.code: l for l in db.query(Location).all()}
+        vehs_by_code = {v.code: v for v in db.query(Vehicle).all()}
         for o in summary.get("outcomes", []):
-            b = batches_by_id.get(o["batch_id"])
+            b = batches_by_id.get(o.get("batch_id")) or batches_by_code.get(o.get("batch_code"))
             if b and b.status == "waiting":
-                b.assigned_destination_id = o["destination_id"]
-                b.assigned_vehicle_id = o["vehicle_id"]
+                dest_id = o.get("destination_id") or (
+                    locs_by_code[o["destination_code"]].id if o.get("destination_code") in locs_by_code else None
+                )
+                veh_id = o.get("vehicle_id") or (
+                    vehs_by_code[o["vehicle_code"]].id if o.get("vehicle_code") in vehs_by_code else None
+                )
+                if dest_id is not None:
+                    b.assigned_destination_id = dest_id
+                if veh_id is not None:
+                    b.assigned_vehicle_id = veh_id
 
         db.add(
             Event(
@@ -621,15 +643,92 @@ class SimulationManager:
         db.commit()
         return self.get_state(db)
 
+    def _materialize_external_plan(self, db: Session, data: dict, approval_status: str = "applied") -> Plan:
+        """Persist a serialized plan snapshot sent by the UI when a serverless instance lacks /tmp state."""
+        vehs_by_code = {v.code: v for v in db.query(Vehicle).all()}
+        locs_by_code = {l.code: l for l in db.query(Location).all()}
+        batches_by_code = {b.code: b for b in db.query(Batch).all()}
+
+        max_ver = db.query(Plan.version).order_by(Plan.version.desc()).first()
+        ver = max(int(data.get("version") or 1), ((max_ver[0] if max_ver else 0) + 1))
+        summary = {
+            "outcomes": data.get("outcomes", []),
+            "decision_log": data.get("decision_log", []),
+            "vehicle_trip_loads": data.get("vehicle_trip_loads", []),
+            "cold_store_batches": data.get("cold_store_batches", []),
+            "rejected_cold_store": data.get("rejected_cold_store", []),
+            "unassigned_batches": data.get("unassigned_batches", []),
+            "in_transit_preserved": data.get("in_transit_preserved", []),
+        }
+        plan_row = Plan(
+            strategy=data.get("strategy") or "freshroute",
+            version=ver,
+            is_baseline=False,
+            approval_status=approval_status,
+            scenario_seed=int(data.get("scenario_seed") or self.seed),
+            weather_mode=data.get("weather_mode") or self.weather_mode,
+            sim_time_min=float(data.get("sim_time_min") or self.sim_time_min),
+            solver_used=data.get("solver_used") or "ortools",
+            total_distance_km=float(data.get("total_distance_km") or 0.0),
+            total_spoiled_kg=float(data.get("total_spoiled_kg") or 0.0),
+            total_loss_inr=float(data.get("total_loss_inr") or 0.0),
+            total_recovered_inr=float(data.get("total_recovered_inr") or 0.0),
+            avg_harvest_to_delivery_min=float(data.get("avg_harvest_to_delivery_min") or 0.0),
+            high_risk_harvest_to_delivery_min=float(data.get("high_risk_harvest_to_delivery_min") or 0.0),
+            safe_delivery_pct=float(data.get("safe_delivery_pct") or 0.0),
+            priority_gain_inr=float(data.get("priority_gain_inr") or 0.0),
+            rescue_gain_inr=float(data.get("rescue_gain_inr") or 0.0),
+            computation_ms=float(data.get("computation_ms") or 0.0),
+            summary_json=json.dumps(summary),
+        )
+        db.add(plan_row)
+        db.flush()
+
+        for s in data.get("stops", []):
+            veh = vehs_by_code.get(s.get("vehicle_code"))
+            loc = locs_by_code.get(s.get("location_code"))
+            if not veh or not loc:
+                continue
+            batch = batches_by_code.get(s.get("batch_code")) if s.get("batch_code") else None
+            db.add(
+                PlanStop(
+                    plan_id=plan_row.id,
+                    vehicle_id=veh.id,
+                    trip_index=int(s.get("trip_index") or 0),
+                    stop_seq=int(s.get("stop_seq") or 0),
+                    location_id=loc.id,
+                    batch_id=batch.id if batch else None,
+                    action=s.get("action") or "pickup",
+                    eta_min=float(s.get("eta_min") or 0.0),
+                    actual_arrival_min=s.get("actual_arrival_min"),
+                    load_after_kg=float(s.get("load_after_kg") or 0.0),
+                    is_completed=bool(s.get("is_completed", False)),
+                    decision_reason=s.get("decision_reason") or "",
+                    predicted_remaining_pct=s.get("predicted_remaining_pct"),
+                    actual_remaining_pct=s.get("actual_remaining_pct"),
+                    loss_pct=s.get("loss_pct"),
+                    spoiled_kg=s.get("spoiled_kg"),
+                    loss_inr=s.get("loss_inr"),
+                    recovered_inr=s.get("recovered_inr"),
+                )
+            )
+        db.flush()
+        return plan_row
+
     def reject_proposed_plan(self, db: Session, plan_id: int | None = None) -> dict:
         self.ensure_initialized(db)
+        count = 0
         if plan_id is not None:
-            q = db.query(Plan).filter(Plan.id == plan_id, Plan.approval_status == "proposed")
-        else:
-            q = db.query(Plan).filter(Plan.approval_status == "proposed")
-        count = q.update({"approval_status": "rejected"})
+            count = db.query(Plan).filter(Plan.id == plan_id, Plan.approval_status == "proposed").update(
+                {"approval_status": "rejected"}
+            )
         if count == 0:
-            raise ValueError("No proposed plan awaiting rejection.")
+            count = db.query(Plan).filter(Plan.approval_status == "proposed").update(
+                {"approval_status": "rejected"}
+            )
+        if count == 0:
+            # Stateless/multi-instance serverless: already absent on this container — succeed gracefully.
+            return self.get_state(db)
         db.add(
             Event(
                 sim_time_min=round(self.sim_time_min, 1),

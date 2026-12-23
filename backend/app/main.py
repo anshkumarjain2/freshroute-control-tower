@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadF
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.agents.flow import handle_live_voice_query, orchestrator, serialize_agent_run
@@ -221,7 +222,11 @@ def manual_replan(db: Session = Depends(get_db)):
 @app.post("/api/plan/approve")
 def approve_plan(req: PlanApprovalRequest = PlanApprovalRequest(), db: Session = Depends(get_db)):
     try:
-        state = sim_manager.approve_proposed_plan(db, plan_id=req.plan_id)
+        state = sim_manager.approve_proposed_plan(
+            db,
+            plan_id=req.plan_id,
+            proposed_plan=req.proposed_plan,
+        )
         if not os.getenv("PYTEST_CURRENT_TEST") and settings.telegram_bot_token.strip() and state.get("active_plan"):
             import json as _json
             active_plan = state["active_plan"]
@@ -229,13 +234,27 @@ def approve_plan(req: PlanApprovalRequest = PlanApprovalRequest(), db: Session =
                 configured_chats = _json.loads(settings.telegram_driver_chats_json or "{}")
             except Exception:
                 configured_chats = {}
-            # Only auto-dispatch to trucks explicitly mapped in TELEGRAM_DRIVER_CHATS (avoids spamming default chat)
-            truck_codes = sorted(
-                {s["vehicle_code"] for s in active_plan.get("stops", []) if s["vehicle_code"] in configured_chats}
-            )
-            for v_code in truck_codes:
+            # For EVERY truck in the approved plan, send:
+            #  1) that driver's specific PDF + stop-by-stop text
+            #  2) the All-Trucks overview PDF + fleet summary text (at most once per distinct chat_id)
+            all_active_trucks = sorted({s["vehicle_code"] for s in active_plan.get("stops", [])})
+            default_chat = settings.telegram_default_chat_id.strip()
+            sent_all_chats: set[str] = set()
+
+            for v_code in all_active_trucks:
+                target_chat = str(configured_chats.get(v_code) or default_chat).strip()
+                if not target_chat:
+                    continue
+                include_all = target_chat not in sent_all_chats
                 try:
-                    send_driver_telegram(active_plan, v_code)
+                    send_driver_telegram(
+                        active_plan,
+                        v_code,
+                        chat_id=target_chat,
+                        include_all_pdf=include_all,
+                    )
+                    if include_all:
+                        sent_all_chats.add(target_chat)
                 except Exception as tg_exc:
                     logger.warning("Auto Telegram dispatch skipped for %s: %s", v_code, tg_exc)
         return state
@@ -292,23 +311,49 @@ def get_plan(db: Session = Depends(get_db)):
     return sim_manager.get_plan_view(db)
 
 
+_PDF_NO_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
+class DriverPdfRequest(BaseModel):
+    plan: dict
+    vehicle_code: str | None = None
+
+
+def _pdf_response(plan: dict, vehicle_code: str | None = None) -> Response:
+    pdf_bytes = build_driver_trip_pdf(plan, vehicle_code=vehicle_code)
+    fname = (
+        f"FreshRoute_{vehicle_code.upper()}_Trip_Sheet_v{plan.get('version', 1)}.pdf"
+        if vehicle_code and vehicle_code.upper() != "ALL"
+        else f"FreshRoute_All_Trucks_Trip_Sheet_v{plan.get('version', 1)}.pdf"
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            **_PDF_NO_CACHE_HEADERS,
+        },
+    )
+
+
 @app.get("/api/plan/driver-pdf")
 def download_driver_pdf(vehicle_code: str | None = None, db: Session = Depends(get_db)):
     pv = sim_manager.get_plan_view(db)
     plan = pv.get("proposed") or pv.get("current")
     if not plan:
         raise HTTPException(status_code=404, detail="No plan available")
-    pdf_bytes = build_driver_trip_pdf(plan, vehicle_code=vehicle_code)
-    fname = (
-        f"FreshRoute_{vehicle_code.upper()}_Trip_Sheet.pdf"
-        if vehicle_code and vehicle_code.upper() != "ALL"
-        else "FreshRoute_All_Trucks_Trip_Sheet.pdf"
-    )
-    return Response(
-        content=pdf_bytes,
-        media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
-    )
+    return _pdf_response(plan, vehicle_code=vehicle_code)
+
+
+@app.post("/api/plan/driver-pdf")
+def render_driver_pdf(req: DriverPdfRequest):
+    if not req.plan:
+        raise HTTPException(status_code=400, detail="Plan payload is required")
+    return _pdf_response(req.plan, vehicle_code=req.vehicle_code)
 
 
 @app.get("/api/warehouses")
@@ -497,13 +542,34 @@ def voice_speak(req: VoiceSpeakRequest):
 
 # ----------------------- FARMER SMS PREVIEW -----------------------
 
+class TelegramDispatchRequest(BaseModel):
+    chat_id: str | None = None
+    plan: dict | None = None
+    force: bool = False
+
+
 @app.post("/api/dispatch/telegram/{vehicle_code}")
-def dispatch_telegram(vehicle_code: str, chat_id: str | None = None, db: Session = Depends(get_db)):
-    pv = sim_manager.get_plan_view(db)
-    plan = pv.get("proposed") or pv.get("current")
+def dispatch_telegram(
+    vehicle_code: str,
+    chat_id: str | None = None,
+    req: TelegramDispatchRequest | None = None,
+    db: Session = Depends(get_db),
+):
+    plan = req.plan if (req and req.plan) else None
+    if not plan:
+        pv = sim_manager.get_plan_view(db)
+        plan = pv.get("proposed") or pv.get("current")
     if not plan:
         raise HTTPException(status_code=404, detail="No plan available")
-    res = send_driver_telegram(plan, vehicle_code.upper(), chat_id=chat_id)
+    target_chat = (req.chat_id if req and req.chat_id else None) or chat_id
+    force = bool(req.force) if req else False
+    res = send_driver_telegram(
+        plan,
+        vehicle_code.upper(),
+        chat_id=target_chat,
+        force=force,
+        include_all_pdf=(vehicle_code.upper() != "ALL"),
+    )
     if "error" in res:
         raise HTTPException(status_code=400, detail=res["error"])
     return res

@@ -33,6 +33,7 @@ class TempSpikeRequest(BaseModel):
 
 class PlanApprovalRequest(BaseModel):
     plan_id: int | None = None
+    proposed_plan: dict | None = None
 
 
 class BenchmarkRequest(BaseModel):

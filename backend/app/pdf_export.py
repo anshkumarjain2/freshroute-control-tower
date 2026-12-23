@@ -27,6 +27,14 @@ def build_driver_trip_pdf(plan: dict, vehicle_code: str | None = None) -> bytes:
     lines: list[tuple[str, int, bool]] = []  # (text, font_size, bold)
 
     v_filter = vehicle_code.upper() if vehicle_code and vehicle_code.upper() != "ALL" else None
+    strategy_raw = str(plan.get("strategy") or "freshroute").upper()
+    strategy_label = {
+        "FRESHROUTE": "FreshRoute (Q10 Shelf-Life Priority + Rebalance + Cold-Chain Rescue)",
+        "FIFO": "FIFO (First-In First-Out)",
+        "FEFO": "FEFO (First-Expired First-Out)",
+        "FRESHROUTE_PRIORITY": "Priority-Only (No Rescue)",
+    }.get(strategy_raw, strategy_raw)
+    status_label = str(plan.get("approval_status") or "applied").upper()
     title = (
         f"FreshRoute Driver Trip Sheet - {v_filter}"
         if v_filter
@@ -34,10 +42,22 @@ def build_driver_trip_pdf(plan: dict, vehicle_code: str | None = None) -> bytes:
     )
     lines.append((title, 15, True))
     lines.append((
-        f"Plan v{plan.get('version', 1)} ({plan.get('approval_status', 'applied')}) | "
+        f"Plan v{plan.get('version', 1)} [{status_label}] | "
         f"Solver: {plan.get('solver_used', 'ortools')} | "
-        f"Total Distance: {plan.get('total_distance_km', 0):.1f} km",
+        f"Distance: {plan.get('total_distance_km', 0):.1f} km",
         9,
+        True,
+    ))
+    lines.append((
+        f"Strategy: {strategy_label}",
+        8,
+        False,
+    ))
+    lines.append((
+        f"Impact: Expected Loss Rs.{plan.get('total_loss_inr', 0):,.0f} | "
+        f"Safe Delivery: {plan.get('safe_delivery_pct', 0):.1f}% | "
+        f"Recovered: Rs.{plan.get('total_recovered_inr', 0):,.0f}",
+        8,
         False,
     ))
     lines.append(("", 8, False))

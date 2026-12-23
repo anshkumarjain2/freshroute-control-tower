@@ -9,6 +9,7 @@ interface FloatingTruckChatbotProps {
   proposedPlan: PlanData | null;
   activePlan: PlanData | null;
   sending: boolean;
+  busy?: boolean;
   caption: string;
   listening: boolean;
   voiceLang: 'en-IN' | 'hi-IN';

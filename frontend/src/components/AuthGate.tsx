@@ -1,17 +1,26 @@
 import React, { useState } from 'react';
-import { LogIn, Mail, Lock, UserPlus, User, ArrowRight, WifiOff } from 'lucide-react';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { ArrowRight, Lock, LogIn, Mail, Play, ShieldCheck, User, UserPlus } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 
 interface AuthGateProps {
-  onContinueGuest: () => void;
-  onAuthenticated: () => void;
-  onClose?: () => void;
+  onContinueDemo: () => void;
+  onAuthenticated: (email: string) => void;
+}
+
+const LOCAL_USERS_KEY = 'freshroute_local_users';
+
+function getLocalUsers(): Record<string, { password: string; fullName: string }> {
+  try {
+    const raw = localStorage.getItem(LOCAL_USERS_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
 }
 
 export const AuthGate: React.FC<AuthGateProps> = ({
-  onContinueGuest,
+  onContinueDemo,
   onAuthenticated,
-  onClose,
 }) => {
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [fullName, setFullName] = useState('');
@@ -25,37 +34,58 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     e.preventDefault();
     setError(null);
     setMessage(null);
-    if (!supabase) {
-      setError('Supabase is not configured in this build. Use Guest Demo Mode or add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.');
-      return;
-    }
-    if (!email.trim() || password.length < 6) {
+
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || password.length < 6) {
       setError('Enter a valid email and a password of at least 6 characters.');
       return;
     }
+
     setBusy(true);
     try {
-      if (mode === 'login') {
-        const { error: err } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        });
-        if (err) throw err;
-        onAuthenticated();
-      } else {
-        const { data, error: err } = await supabase.auth.signUp({
-          email: email.trim(),
-          password,
-          options: {
-            data: { full_name: fullName.trim() || 'FPO Dispatcher' },
-          },
-        });
-        if (err) throw err;
-        if (data.session) {
-          onAuthenticated();
+      if (supabase) {
+        if (mode === 'login') {
+          const { data, error: err } = await supabase.auth.signInWithPassword({
+            email: normalizedEmail,
+            password,
+          });
+          if (err) throw err;
+          onAuthenticated(data.user?.email || normalizedEmail);
         } else {
-          setMessage('Account created! Please check your email inbox to confirm, then sign in.');
-          setMode('login');
+          const { data, error: err } = await supabase.auth.signUp({
+            email: normalizedEmail,
+            password,
+            options: {
+              emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+              data: { full_name: fullName.trim() || 'FPO Dispatcher' },
+            },
+          });
+          if (err) throw err;
+          if (data.session) {
+            onAuthenticated(data.user?.email || normalizedEmail);
+          } else {
+            setMessage('Account created! Please check your email inbox to confirm, then sign in.');
+            setMode('login');
+          }
+        }
+      } else {
+        const users = getLocalUsers();
+        if (mode === 'login') {
+          const existing = users[normalizedEmail];
+          if (!existing || existing.password !== password) {
+            throw new Error('Invalid email or password.');
+          }
+          onAuthenticated(normalizedEmail);
+        } else {
+          if (users[normalizedEmail]) {
+            throw new Error('An account with this email already exists. Please sign in.');
+          }
+          users[normalizedEmail] = {
+            password,
+            fullName: fullName.trim() || 'FPO Dispatcher',
+          };
+          localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users));
+          onAuthenticated(normalizedEmail);
         }
       }
     } catch (err) {
@@ -66,11 +96,21 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[3000] flex items-center justify-center bg-ink/45 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl border-2 border-primary/30 bg-surface-lowest p-6 shadow-2xl">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <svg width="40" height="28" viewBox="0 0 34 24" fill="none" aria-hidden="true">
+    <div
+      className="relative flex min-h-screen items-center justify-center p-4 font-body text-ink"
+      style={{
+        backgroundImage:
+          "linear-gradient(rgba(244, 248, 252, 0.52), rgba(244, 248, 252, 0.65)), url('/bg-freshroute.jpg')",
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        backgroundAttachment: 'fixed',
+      }}
+    >
+      <div className="w-full max-w-md rounded-3xl border border-white/70 bg-surface-lowest p-7 shadow-2xl">
+        {/* Brand Header */}
+        <div className="flex items-center gap-3.5">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 ring-1 ring-primary/20">
+            <svg width="36" height="24" viewBox="0 0 34 24" fill="none" aria-hidden="true">
               <rect x="2" y="4" width="20" height="14" rx="3" fill="#12499C" />
               <rect x="4" y="6" width="16" height="4" rx="1" fill="#F2A900" />
               <path d="M22 8H28L32 13V18H22V8Z" fill="#14663A" />
@@ -78,30 +118,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <circle cx="8" cy="19" r="3" fill="#10202B" />
               <circle cx="26" cy="19" r="3" fill="#10202B" />
             </svg>
-            <div>
-              <h2 className="font-headline text-xl font-bold leading-none text-ink">FreshRoute Account</h2>
-              <p className="mt-0.5 text-xs text-ink-muted">Supabase Auth · Indore FPO Control Tower</p>
-            </div>
           </div>
-          {onClose && (
-            <button
-              onClick={onClose}
-              className="rounded-lg px-2 py-1 text-xs font-bold text-ink-muted hover:bg-surface-low hover:text-ink"
-            >
-              Close
-            </button>
-          )}
+          <div>
+            <h1 className="font-headline text-2xl font-bold leading-none text-ink">
+              FreshRoute Indore
+            </h1>
+            <p className="mt-1 text-xs font-medium text-ink-muted">
+              Cold-Chain &amp; Perishable Dispatch Control Tower
+            </p>
+          </div>
         </div>
 
-        {!isSupabaseConfigured && (
-          <div className="mt-4 flex items-center gap-2 rounded-lg border border-warning bg-warning-container px-3 py-2 text-xs text-on-warning-container">
-            <WifiOff className="h-4 w-4 shrink-0" />
-            Supabase env vars not set in this build — add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY, or continue as guest.
-          </div>
-        )}
-
         {/* Mode Toggle */}
-        <div className="mt-5 grid grid-cols-2 rounded-xl border border-outline-soft bg-surface-low p-1">
+        <div className="mt-6 grid grid-cols-2 rounded-xl border border-outline-soft bg-surface-low p-1">
           <button
             type="button"
             onClick={() => {
@@ -110,11 +139,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               setMessage(null);
             }}
             className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold transition ${
-              mode === 'login' ? 'bg-primary text-on-primary' : 'text-ink-muted hover:text-ink'
+              mode === 'login' ? 'bg-primary text-on-primary shadow-sm' : 'text-ink-muted hover:text-ink'
             }`}
           >
             <LogIn className="h-3.5 w-3.5" />
-            Sign In
+            Login
           </button>
           <button
             type="button"
@@ -124,7 +153,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               setMessage(null);
             }}
             className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold transition ${
-              mode === 'signup' ? 'bg-primary text-on-primary' : 'text-ink-muted hover:text-ink'
+              mode === 'signup' ? 'bg-primary text-on-primary shadow-sm' : 'text-ink-muted hover:text-ink'
             }`}
           >
             <UserPlus className="h-3.5 w-3.5" />
@@ -132,7 +161,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+        {/* Auth Form */}
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5">
           {mode === 'signup' && (
             <div>
               <label className="mb-1 block text-xs font-bold text-ink">Full Name</label>
@@ -143,7 +173,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Ramesh Patidar"
-                  className="w-full rounded-lg border border-outline-soft bg-surface-low py-2 pl-9 pr-3 text-sm text-ink placeholder-outline focus:border-primary focus:bg-surface-lowest focus:outline-none"
+                  className="w-full rounded-xl border border-outline-soft bg-surface-low py-2 pl-9 pr-3 text-sm text-ink placeholder-outline focus:border-primary focus:bg-surface-lowest focus:outline-none"
                 />
               </div>
             </div>
@@ -159,7 +189,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="dispatcher@fpo-indore.in"
-                className="w-full rounded-lg border border-outline-soft bg-surface-low py-2 pl-9 pr-3 text-sm text-ink placeholder-outline focus:border-primary focus:bg-surface-lowest focus:outline-none"
+                className="w-full rounded-xl border border-outline-soft bg-surface-low py-2 pl-9 pr-3 text-sm text-ink placeholder-outline focus:border-primary focus:bg-surface-lowest focus:outline-none"
               />
             </div>
           </div>
@@ -175,45 +205,53 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Minimum 6 characters"
-                className="w-full rounded-lg border border-outline-soft bg-surface-low py-2 pl-9 pr-3 text-sm text-ink placeholder-outline focus:border-primary focus:bg-surface-lowest focus:outline-none"
+                className="w-full rounded-xl border border-outline-soft bg-surface-low py-2 pl-9 pr-3 text-sm text-ink placeholder-outline focus:border-primary focus:bg-surface-lowest focus:outline-none"
               />
             </div>
           </div>
 
           {error && (
-            <div className="rounded-lg border border-danger bg-danger-container px-3 py-2 text-xs text-on-danger-container">
+            <div className="rounded-xl border border-danger bg-danger-container px-3 py-2 text-xs font-medium text-on-danger-container">
               {error}
             </div>
           )}
           {message && (
-            <div className="rounded-lg border border-safe/40 bg-safe-container px-3 py-2 text-xs text-on-safe-container">
+            <div className="rounded-xl border border-safe/40 bg-safe-container px-3 py-2 text-xs font-medium text-on-safe-container">
               {message}
             </div>
           )}
 
           <button
             type="submit"
-            disabled={busy || !isSupabaseConfigured}
-            className="flex w-full items-center justify-center gap-2 rounded-lg bg-safe py-2.5 text-sm font-extrabold text-on-safe transition hover:opacity-95 disabled:opacity-50"
+            disabled={busy}
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-2.5 text-sm font-extrabold text-on-primary shadow-sm transition hover:opacity-95 disabled:opacity-50"
           >
-            {busy ? 'Please wait...' : mode === 'login' ? 'Sign In to Control Tower' : 'Create Account'}
+            {busy ? 'Please wait...' : mode === 'login' ? 'Login to Control Tower' : 'Create Account'}
           </button>
         </form>
 
-        <div className="my-4 flex items-center gap-3 text-[11px] font-semibold uppercase tracking-wider text-outline">
+        {/* Divider */}
+        <div className="my-4 flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-outline">
           <div className="h-px flex-1 bg-outline-soft" />
           <span>or</span>
           <div className="h-px flex-1 bg-outline-soft" />
         </div>
 
+        {/* Demo Mode Button */}
         <button
           type="button"
-          onClick={onContinueGuest}
-          className="flex w-full items-center justify-center gap-2 rounded-lg border border-outline-soft bg-surface-low py-2.5 text-sm font-bold text-ink transition hover:bg-surface-mid"
+          onClick={onContinueDemo}
+          className="flex w-full items-center justify-center gap-2 rounded-xl bg-safe py-2.5 text-sm font-extrabold text-on-safe shadow-sm transition hover:opacity-95"
         >
-          Continue to Demo as Guest
+          <Play className="h-4 w-4 fill-current" />
+          Demo — Enter Live Control Tower
           <ArrowRight className="h-4 w-4" />
         </button>
+
+        <div className="mt-4 flex items-center justify-center gap-1.5 text-[11px] font-medium text-ink-muted">
+          <ShieldCheck className="h-3.5 w-3.5 text-safe" />
+          <span>{supabase ? 'Secured with Supabase Auth' : 'Instant local & demo access'}</span>
+        </div>
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Download, ExternalLink, MapPin, Navigation, RefreshCw, Truck } from 'lucide-react';
 import { api, fmtClock } from '../api';
 import type { PlanViewResponse } from '../types';
+import { downloadDriverPdf } from '../utils/driverDispatch';
 
 interface DriverViewProps {
   initialTruck: string;
@@ -101,14 +102,15 @@ export const DriverView: React.FC<DriverViewProps> = ({ initialTruck, onExitDriv
               </button>
             ))}
           </div>
-          <a
-            href={`/api/plan/driver-pdf?vehicle_code=${encodeURIComponent(truck)}`}
-            download={`FreshRoute_${truck}_Trip_Sheet.pdf`}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-bold text-white hover:opacity-95"
+          <button
+            type="button"
+            disabled={!plan}
+            onClick={() => plan && void downloadDriverPdf(plan, truck)}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#1E3A8A] px-3 py-1.5 text-xs font-bold text-white hover:opacity-95 disabled:opacity-50"
           >
             <Download className="h-3.5 w-3.5" />
             PDF
-          </a>
+          </button>
         </div>
 
         {loading && !plan ? (
