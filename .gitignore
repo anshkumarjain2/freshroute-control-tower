@@ -2,9 +2,13 @@
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
 .venv/
 venv/
 .pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
 *.db
 *.db-journal
 *.sqlite3
@@ -14,14 +18,17 @@ node_modules/
 frontend/dist/
 frontend/.vite/
 
-# Environment & IDE
+# Environment & Secrets
 .env
-.env.local
-frontend/.env.local
+.env.*
+!.env.example
+!**/.env.example
+
+# IDE, OS & Deployment
 .vscode/
 .idea/
-*.log
 .vercel/
-
 .vercel
-.env*
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,20 @@
+[project]
+name = "freshroute-backend"
+version = "2.0.0"
+description = "Deterministic Q10 shelf-life physics, OR-Tools VRP/rescue optimization, and 3-agent orchestration backend for FreshRoute."
+readme = "../README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+filterwarnings = [
+    "ignore:builtin type SwigPy.*:DeprecationWarning",
+    "ignore:builtin type swigvarlink:DeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"

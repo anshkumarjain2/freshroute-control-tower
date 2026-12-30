@@ -1,0 +1,24 @@
+name: Feature Request
+description: Suggest a new crop model, routing constraint, UI enhancement, or integration
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem or Opportunity
+      description: What logistics, cold-chain, or usability problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the expected behavior, API/UI changes, or deterministic constraints.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional notes on tradeoffs or edge cases.

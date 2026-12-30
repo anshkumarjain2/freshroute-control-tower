@@ -1,0 +1,40 @@
+name: Bug Report
+description: Report an unexpected behavior or defect in FreshRoute
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Seed, weather mode, API call, or UI actions to reproduce the issue.
+      placeholder: |
+        1. Reset scenario with seed=42, weather_mode=may_heatwave
+        2. Trigger ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component
+      options:
+        - Backend / Shelf-Life Engine
+        - Backend / Routing & Rescue Planner
+        - Backend / 3-Agent Copilot & Voice
+        - Frontend / Control Tower UI
+        - PDF Export / Telegram Dispatch
+        - Setup / Deployment
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, Node version, local vs Vercel deployment.
+      placeholder: "Windows 11 / Ubuntu 24.04, Python 3.12, Node 20"

@@ -79,7 +79,7 @@ app = FastAPI(
     version="2.0.0",
     description=(
         "Perishable produce shelf-life prediction, OR-Tools optimization with rescue options, "
-        "CrewAI Flow multi-agent orchestration (Gemini 3.6 Flash), approval-gated re-planning, "
+        "CrewAI Flow multi-agent orchestration (Gemini 3 Flash), approval-gated re-planning, "
         "and bilingual voice/text command routing."
     ),
     lifespan=lifespan,

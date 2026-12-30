@@ -1,11 +1,18 @@
 {
   "name": "freshroute-frontend",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
+  "description": "Living Produce Control Tower frontend for FreshRoute",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/anshkumarjain2/freshroute-control-tower.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc && vite build",
+    "typecheck": "tsc --noEmit",
     "preview": "vite preview --host 127.0.0.1 --port 4173"
   },
   "dependencies": {
